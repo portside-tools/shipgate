@@ -2,7 +2,7 @@
   <img src="assets/shipgate-pixel.svg" alt="shipgate" width="112" height="112" />
 </p>
 
-# shipgate Ã¢â‚¬â€ Opinionated Release-Ready Gate CLI, MCP Server & Skill
+# shipgate — Opinionated Release-Ready Gate CLI, MCP Server & Skill
 
 [![TypeScript](https://img.shields.io/badge/TypeScript-7.0-3178C6?style=flat&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![Node.js](https://img.shields.io/badge/Node.js-%3E%3D20-339933?style=flat&logo=node.js&logoColor=white)](https://nodejs.org/)
@@ -12,7 +12,7 @@
 [![GitHub Actions](https://img.shields.io/badge/CI-GitHub_Actions-2088FF?style=flat&logo=githubactions&logoColor=white)](https://github.com/portside-tools/shipgate/actions)
 [![Agent-Agnostic](https://img.shields.io/badge/Agents-Antigravity_%7C_Claude_%7C_Cursor-6C47FF?style=flat)](https://modelcontextprotocol.io/)
 
-An agent-agnostic **CLI, MCP server, and Skill bundle** that audits **Version Drift**, enforces a hard `@saksia/proof` **Pre-Release Gate**, atomically synchronizes `package.json`, Expo `app.json`, and `CHANGELOG.md`, and creates a local release commit and annotated git tag Ã¢â‚¬â€ **without ever pushing to a remote**.
+An agent-agnostic **CLI, MCP server, and Skill bundle** that audits **Version Drift**, enforces a hard `@saksia/proof` **Pre-Release Gate**, atomically synchronizes `package.json`, Expo `app.json`, and `CHANGELOG.md`, and creates a local release commit and annotated git tag — **without ever pushing to a remote**.
 
 ---
 
@@ -20,7 +20,7 @@ An agent-agnostic **CLI, MCP server, and Skill bundle** that audits **Version Dr
 
 Preparing releases across TypeScript packages and Expo apps breaks in predictable ways:
 - `package.json`, Expo `app.json` (`expo.version`, `expo.android.versionCode`, `expo.ios.buildNumber`), `CHANGELOG.md`, and git tags silently drift out of sync.
-- Not every repo uses `vX.Y.Z` tags Ã¢â‚¬â€ many use zero-padded custom prefixes like `NS.00.01.00`.
+- Not every repo uses `vX.Y.Z` tags — many use zero-padded custom prefixes like `NS.00.01.00`.
 - Hand-written changelogs get overwritten or duplicated, or tags get cut before verification gates run.
 - AI coding agents should never push release tags to remotes unreviewed.
 
