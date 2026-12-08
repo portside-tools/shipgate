@@ -42,6 +42,7 @@ Preparing releases across TypeScript packages and Expo apps breaks in predictabl
 - **Hard Pre-Release Gate & Local-Only Guardrails**:
   - Invokes `@saksia/proof` (`proof collect`) by default (checks `node_modules/.bin/proof`, sibling `../proof/dist/index.js`, or `PATH`; degrades gracefully to `skipped` if unavailable; `--skip-proof` / `skipProof: true` override).
   - Requires a clean working tree by default (`--allow-dirty` override), warns (never blocks) if not on `main`/`master`, commits bumped files + `CHANGELOG.md`, creates an annotated git tag, and **never pushes**.
+  - Best-effort `.relay/state.json` cleanup: after cutting a local release tag, `prepareRelease` automatically prunes completed (`done`) tasks from `.relay/state.json` while keeping `open`/`in_progress`/`blocked` tasks intact (opt out with `pruneRelay: false`).
 
 ---
 

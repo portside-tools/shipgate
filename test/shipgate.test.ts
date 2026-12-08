@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -11,7 +11,7 @@ import {
   parseConventionalCommit,
 } from '../src/changelog.js';
 import { parseCheckArgs, parsePrepareArgs } from '../src/cli.js';
-import { checkRelease, prepareRelease } from '../src/release.js';
+import { checkRelease, formatPrepareMarkdown, prepareRelease } from '../src/release.js';
 import {
   bumpSemver,
   compareSemver,
@@ -533,5 +533,58 @@ describe('v0.3 features: package-lock.json sync, prerelease SemVer, and --notes-
     });
 
     expect(() => parseCheckArgs(['--preid', '123bad'])).toThrow(/Invalid prerelease identifier/);
+  });
+
+  it('prunes completed tasks in .relay/state.json after prepareRelease while keeping open/in_progress tasks intact', async () => {
+    const dir = makeTempRepo();
+    writeFileSync(
+      path.join(dir, 'package.json'),
+      JSON.stringify({ name: 'relay-cleanup-app', version: '0.1.0' }, null, 2) + '\n',
+    );
+    mkdirSync(path.join(dir, '.relay'), { recursive: true });
+    writeFileSync(
+      path.join(dir, '.relay', 'state.json'),
+      JSON.stringify(
+        {
+          version: 1,
+          updatedAt: '2026-12-08T00:00:00.000Z',
+          current: {
+            summary: 'Ready to cut 0.1.1',
+            nextSteps: [],
+            blockers: [],
+            decisions: [],
+            savedAt: '2026-12-08T00:00:00.000Z',
+          },
+          tasks: [
+            { id: 't1', title: 'Shipped feature', status: 'done', updatedAt: '2026-12-08T00:00:00.000Z' },
+            { id: 't2', title: 'Follow-up work', status: 'open', updatedAt: '2026-12-08T00:00:00.000Z' },
+            { id: 't3', title: 'Active investigation', status: 'in_progress', updatedAt: '2026-12-08T00:00:00.000Z' },
+            { id: 't4', title: 'Another completed task', status: 'done', updatedAt: '2026-12-08T00:00:00.000Z' },
+          ],
+          history: [],
+        },
+        null,
+        2,
+      ) + '\n',
+    );
+    commitAll(dir, 'chore: init');
+    execFileSync('git', ['tag', '-a', 'v0.1.0', '-m', 'v0.1.0'], { cwd: dir });
+
+    const prepared = await prepareRelease({
+      rootDir: dir,
+      bump: 'patch',
+      skipProof: true,
+    });
+    expect(prepared.ok).toBe(true);
+    expect(prepared.prunedRelayTasks).toBe(2);
+
+    const stateAfter = JSON.parse(
+      readFileSync(path.join(dir, '.relay', 'state.json'), 'utf8'),
+    ) as { tasks: Array<{ id: string; status: string }> };
+    expect(stateAfter.tasks.map((t) => t.id)).toEqual(['t2', 't3']);
+    expect(stateAfter.tasks.map((t) => t.status)).toEqual(['open', 'in_progress']);
+
+    const md = formatPrepareMarkdown(prepared);
+    expect(md).toContain('Pruned 2 completed task(s)');
   });
 });

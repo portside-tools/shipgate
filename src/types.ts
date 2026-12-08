@@ -143,6 +143,7 @@ export interface PrepareReleaseOptions {
   dryRun?: boolean;
   skipProof?: boolean;
   allowDirty?: boolean;
+  pruneRelay?: boolean;
 }
 
 export interface PrepareReleaseResult {
@@ -155,6 +156,7 @@ export interface PrepareReleaseResult {
   updatedFiles: string[];
   plan: VersionPlan;
   proof: ProofGateResult;
+  prunedRelayTasks?: number;
   warnings: string[];
   errors: string[];
 }

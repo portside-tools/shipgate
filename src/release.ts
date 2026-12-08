@@ -1,5 +1,5 @@
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -535,6 +535,60 @@ export async function checkRelease(options: CheckReleaseOptions): Promise<Releas
   };
 }
 
+/**
+ * Best-effort cleanup of completed (`status === 'done'`) tasks in `.relay/state.json`.
+ * Never throws or fails a release; returns the number of pruned tasks.
+ */
+export function pruneRelayDoneTasks(rootDir: string): number {
+  const statePath = path.join(path.resolve(rootDir), '.relay', 'state.json');
+  let tmpPath: string | null = null;
+  try {
+    if (!existsSync(statePath)) return 0;
+    const raw = readFileSync(statePath, 'utf8');
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return 0;
+    }
+
+    const state = parsed as Record<string, unknown>;
+    if (!Array.isArray(state.tasks)) {
+      return 0;
+    }
+
+    const beforeCount = state.tasks.length;
+    const remaining = state.tasks.filter((task) => {
+      if (!task || typeof task !== 'object' || Array.isArray(task)) return true;
+      return (task as Record<string, unknown>).status !== 'done';
+    });
+
+    const removedCount = beforeCount - remaining.length;
+    if (removedCount === 0) {
+      return 0;
+    }
+
+    const updated = {
+      ...state,
+      updatedAt: new Date().toISOString(),
+      tasks: remaining,
+    };
+
+    tmpPath = `${statePath}.${process.pid}.${Date.now()}.tmp`;
+    writeFileSync(tmpPath, `${JSON.stringify(updated, null, 2)}\n`, 'utf8');
+    renameSync(tmpPath, statePath);
+    tmpPath = null;
+    return removedCount;
+  } catch {
+    if (tmpPath) {
+      try {
+        rmSync(tmpPath, { force: true });
+      } catch {
+        // Ignore cleanup failure
+      }
+    }
+    return 0;
+  }
+}
+
 export async function prepareRelease(
   options: PrepareReleaseOptions,
 ): Promise<PrepareReleaseResult> {
@@ -699,6 +753,8 @@ export async function prepareRelease(
     throw new Error(`Failed to create annotated tag ${check.plan.nextTag}: ${tagRes.stderr}`);
   }
 
+  const prunedRelayTasks = options.pruneRelay !== false ? pruneRelayDoneTasks(rootDir) : 0;
+
   return {
     ok: true,
     dryRun: false,
@@ -709,6 +765,7 @@ export async function prepareRelease(
     updatedFiles,
     plan: check.plan,
     proof,
+    prunedRelayTasks,
     warnings,
     errors: [],
   };
@@ -799,6 +856,11 @@ export function formatPrepareMarkdown(result: PrepareReleaseResult): string {
     lines.push(`- **Commit:** \`${result.commitSha}\``);
   }
   lines.push(`- **Proof Gate:** **${result.proof.status.toUpperCase()}** — ${result.proof.summary}`);
+  if (result.prunedRelayTasks && result.prunedRelayTasks > 0) {
+    lines.push(
+      `- **Relay Cleanup:** Pruned ${result.prunedRelayTasks} completed task(s) from \`.relay/state.json\``,
+    );
+  }
 
   if (result.updatedFiles.length > 0) {
     lines.push('');
