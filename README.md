@@ -103,9 +103,9 @@ npm link
 shipgate check
 ```
 
-### 2. Register MCP Server
+### 2. Optional: Register MCP Server
 
-Add `"shipgate"` to your MCP client config (e.g., `~/.gemini/config/mcp_config.json`, Claude Code, or Cursor):
+> **CLI-first by default:** Because releases are infrequent, `shipgate` is designed to run **CLI-first** (via `node .../shipgate/dist/index.js` or `npx @saksia/shipgate`) with its `SKILL.md` so it adds zero idle MCP processes or schema tokens. If you prefer calling `check_release` / `prepare_release` over MCP (or installed via `portside-tools` `--profile full`), add `"shipgate"` to your MCP client config:
 
 ```json
 {
@@ -133,7 +133,7 @@ Before tagging or preparing a release:
 ## Architecture
 
 1. **Types & Domain Contracts** (`src/types.ts`): Shared interfaces for **Version Targets**, **Tag Scheme**, **Version Drift**, **Release Plan**, and **Pre-Release Gate** results.
-2. **Version & Tag Engine** (`src/versions.ts`): SemVer parser/comparator, `vX.Y.Z` and zero-padded `NS.XX.YY.ZZ` tag scheme detection, `.shipgate.json` loader, target discovery, drift checks, and atomic writers for `package.json` and Expo `app.json`.
-3. **Changelog Engine** (`src/changelog.ts`): Conventional commit parser, bump inference, grouped Markdown generator, and smart section-preserving `CHANGELOG.md` merger.
-4. **Release Checker & Preparer** (`src/release.ts`): Git inspection, `@saksia/proof` pre-release gate runner, guardrails, local commit + annotated tag creation, and Markdown formatters.
+2. **Version & Tag Engine** (`src/versions.ts`): SemVer + prerelease (`--preid`) parser/comparator, `vX.Y.Z` and zero-padded `NS.XX.YY.ZZ` tag scheme detection, `.shipgate.json` loader, target discovery, drift checks, and atomic writers for `package.json`, `package-lock.json`, and Expo `app.json`.
+3. **Changelog Engine** (`src/changelog.ts`): Conventional commit parser, bump inference, grouped Markdown generator, and smart `CHANGELOG.md` merger (preserving `## [Unreleased]` and CRLF line endings).
+4. **Release Checker & Preparer** (`src/release.ts`): Git inspection, async fail-closed `@saksia/proof` pre-release gate runner, guardrails, transactional rollback on failure, local `--only` commit + annotated tag creation, and Markdown formatters.
 5. **CLI, MCP Server & Skill** (`src/cli.ts`, `src/server.ts`, `src/index.ts`, `skills/shipgate/SKILL.md`): Exposes `check_release` and `prepare_release` over stdio MCP and `shipgate check` / `shipgate prepare` on the CLI.
