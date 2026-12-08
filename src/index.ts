@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { parseCheckArgs, parsePrepareArgs } from './cli.js';
 import {
@@ -14,9 +16,9 @@ const USAGE = `shipgate - Opinionated release-ready gate CLI and MCP server
 Usage:
   shipgate                Start the MCP server over stdio
   shipgate mcp            Start the MCP server over stdio
-  shipgate check [--dir <path>] [--with-proof] [--bump patch|minor|major] [--version <v>] [--notes <md>] [--skip-proof] [--json]
+  shipgate check [--dir <path>] [--with-proof] [--bump patch|minor|major] [--version <v>] [--preid <alpha|beta|rc>] [--notes <md>] [--skip-proof] [--json]
                           Audit version targets, tag scheme, drift, and next-version plan
-  shipgate prepare [--dir <path>] [--bump patch|minor|major] [--version <v>] [--notes <md>] [--dry-run] [--skip-proof] [--allow-dirty] [--json]
+  shipgate prepare [--dir <path>] [--bump patch|minor|major] [--version <v>] [--preid <alpha|beta|rc>] [--notes <md>] [--notes-file <path>] [--dry-run] [--skip-proof] [--allow-dirty] [--json]
                           Run pre-release proof gate, bump versions & changelog, commit, and tag locally (never pushes)`;
 
 async function main(): Promise<void> {
@@ -40,6 +42,7 @@ async function main(): Promise<void> {
       skipProof: parsed.skipProof,
       bump: parsed.bump,
       version: parsed.version,
+      preid: parsed.preid,
       notes: parsed.notes,
     });
     console.log(parsed.json ? JSON.stringify(result, null, 2) : formatCheckMarkdown(result));
@@ -53,11 +56,23 @@ async function main(): Promise<void> {
       return;
     }
     const parsed = parsePrepareArgs(args);
+    if (parsed.notes && parsed.notesFile) {
+      throw new Error('Cannot specify both --notes and --notes-file.');
+    }
+    const notes = parsed.notesFile
+      ? readFileSync(
+          path.isAbsolute(parsed.notesFile)
+            ? parsed.notesFile
+            : path.resolve(defaultRoot, parsed.notesFile),
+          'utf8',
+        )
+      : parsed.notes;
     const result = await prepareRelease({
       rootDir: parsed.rootDir ?? defaultRoot,
       bump: parsed.bump,
       version: parsed.version,
-      notes: parsed.notes,
+      preid: parsed.preid,
+      notes,
       dryRun: parsed.dryRun,
       skipProof: parsed.skipProof,
       allowDirty: parsed.allowDirty,

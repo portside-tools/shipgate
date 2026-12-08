@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -32,12 +32,15 @@ import {
   normalizeVersion,
   writeAppJsonVersion,
   writePackageJsonVersion,
+  writePackageLockVersion,
 } from './versions.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const MAX_BUFFER_BYTES = 20 * 1024 * 1024;
+const DEFAULT_PROOF_TIMEOUT_MS = 300_000;
+const IS_WIN = process.platform === 'win32';
 
 function escapeCmdArg(arg: string): string {
   if (arg.length === 0) return '""';
@@ -200,7 +203,11 @@ function trimExcerpt(raw: string, maxLines = 25): string {
   return lines.slice(-maxLines).join('\n');
 }
 
-export function runProofGate(rootDir: string, skipProof: boolean): ProofGateResult {
+export async function runProofGate(
+  rootDir: string,
+  skipProof: boolean,
+  timeoutMs = DEFAULT_PROOF_TIMEOUT_MS,
+): Promise<ProofGateResult> {
   if (skipProof) {
     return {
       status: 'skipped',
@@ -222,55 +229,129 @@ export function runProofGate(rootDir: string, skipProof: boolean): ProofGateResu
   }
 
   const runnerArgs = [...runner.argsPrefix, 'collect', '--dir', rootDir, '--json'];
-  const useCmdWrapper = process.platform === 'win32' && /\.(cmd|bat)$/i.test(runner.command);
+  const useCmdWrapper = IS_WIN && /\.(cmd|bat)$/i.test(runner.command);
   const spawnCmd = useCmdWrapper ? 'cmd.exe' : runner.command;
   const spawnArgs = useCmdWrapper
     ? ['/d', '/s', '/c', `"${[escapeCmdArg(runner.command), ...runnerArgs.map(escapeCmdArg)].join(' ')}"`]
     : runnerArgs;
 
-  const res = spawnSync(spawnCmd, spawnArgs, {
-    cwd: rootDir,
-    encoding: 'utf8',
-    shell: false,
-    windowsVerbatimArguments: useCmdWrapper,
-    windowsHide: true,
-    stdio: 'pipe',
-    maxBuffer: MAX_BUFFER_BYTES,
+  return new Promise<ProofGateResult>((resolve) => {
+    let stdout = '';
+    let stderr = '';
+    let totalBytes = 0;
+    let settled = false;
+
+    const child = spawn(spawnCmd, spawnArgs, {
+      cwd: rootDir,
+      shell: false,
+      windowsVerbatimArguments: useCmdWrapper,
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      detached: !IS_WIN,
+    });
+
+    const appendCapped = (target: 'stdout' | 'stderr', chunk: Buffer): void => {
+      if (totalBytes >= MAX_BUFFER_BYTES) return;
+      const remaining = MAX_BUFFER_BYTES - totalBytes;
+      const slice = chunk.length > remaining ? chunk.subarray(0, remaining) : chunk;
+      totalBytes += slice.length;
+      const text = slice.toString('utf8');
+      if (target === 'stdout') {
+        stdout += text;
+      } else {
+        stderr += text;
+      }
+    };
+
+    child.stdout?.on('data', (chunk: Buffer) => appendCapped('stdout', chunk));
+    child.stderr?.on('data', (chunk: Buffer) => appendCapped('stderr', chunk));
+
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      const finishTimeout = () => {
+        const combined = `${stdout}\n${stderr}`.trim();
+        resolve({
+          status: 'fail',
+          runner: runner.label,
+          durationMs: Date.now() - startedAt,
+          summary: `Pre-release @saksia/proof gate timed out after ${Math.round(timeoutMs / 1000)}s.`,
+          excerpt: combined ? trimExcerpt(combined) : undefined,
+        });
+      };
+
+      if (IS_WIN && child.pid) {
+        const killer = spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
+          stdio: 'ignore',
+          windowsHide: true,
+        });
+        let done = false;
+        const doneOnce = () => {
+          if (done) return;
+          done = true;
+          finishTimeout();
+        };
+        killer.once('close', doneOnce);
+        killer.once('error', () => {
+          child.kill();
+          doneOnce();
+        });
+      } else if (!IS_WIN && child.pid) {
+        try {
+          process.kill(-child.pid, 'SIGKILL');
+        } catch {
+          child.kill('SIGKILL');
+        }
+        finishTimeout();
+      } else {
+        child.kill();
+        finishTimeout();
+      }
+    }, timeoutMs);
+
+    child.on('error', (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({
+        status: 'fail',
+        runner: runner.label,
+        durationMs: Date.now() - startedAt,
+        summary: `Pre-release @saksia/proof execution failed (${err.message}).`,
+      });
+    });
+
+    child.on('close', (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      const durationMs = Date.now() - startedAt;
+
+      if (code === 0) {
+        resolve({
+          status: 'pass',
+          runner: runner.label,
+          durationMs,
+          summary: 'All @saksia/proof verification gates passed.',
+        });
+        return;
+      }
+
+      const combined = `${stdout}\n${stderr}`.trim();
+      resolve({
+        status: 'fail',
+        runner: runner.label,
+        durationMs,
+        summary: `Pre-release @saksia/proof gate failed (exit code ${code ?? 'unknown'}).`,
+        excerpt: trimExcerpt(combined),
+      });
+    });
   });
-
-  const durationMs = Date.now() - startedAt;
-
-  if (res.error) {
-    return {
-      status: 'fail',
-      runner: runner.label,
-      durationMs,
-      summary: `Pre-release @saksia/proof execution failed (${res.error.message}).`,
-    };
-  }
-
-  if (res.status === 0) {
-    return {
-      status: 'pass',
-      runner: runner.label,
-      durationMs,
-      summary: 'All @saksia/proof verification gates passed.',
-    };
-  }
-
-  const combined = `${res.stdout ?? ''}\n${res.stderr ?? ''}`.trim();
-  return {
-    status: 'fail',
-    runner: runner.label,
-    durationMs,
-    summary: `Pre-release @saksia/proof gate failed (exit code ${res.status ?? 'unknown'}).`,
-    excerpt: trimExcerpt(combined),
-  };
 }
 
 function buildVersionPlan(
   rootDir: string,
-  options: { bump?: 'patch' | 'minor' | 'major'; version?: string; notes?: string },
+  options: { bump?: 'patch' | 'minor' | 'major'; version?: string; preid?: string; notes?: string },
   targets: ReturnType<typeof detectTargets>,
   tagScheme: ReturnType<typeof detectTagScheme>,
   commits: ConventionalCommit[],
@@ -283,16 +364,19 @@ function buildVersionPlan(
   if (options.version) {
     const normalized = normalizeVersion(options.version);
     if (!normalized) {
-      throw new Error(`Invalid explicit version "${options.version}". Expected X.Y.Z.`);
+      throw new Error(
+        `Invalid explicit version "${options.version}". Expected X.Y.Z or X.Y.Z-<preid>.<num>.`,
+      );
     }
     nextVersion = normalized;
     bump = 'explicit';
     reason = 'explicit-version';
   } else if (options.bump) {
-    nextVersion = bumpSemver(currentVersion, options.bump);
+    nextVersion = bumpSemver(currentVersion, options.bump, options.preid);
     bump = options.bump;
     reason = 'explicit-bump';
   } else if (
+    !options.preid &&
     targets.changelog.latestVersion &&
     compareSemver(targets.changelog.latestVersion, currentVersion) > 0
   ) {
@@ -302,11 +386,11 @@ function buildVersionPlan(
   } else {
     const inferred = inferBumpFromCommits(commits);
     if (inferred) {
-      nextVersion = bumpSemver(currentVersion, inferred);
+      nextVersion = bumpSemver(currentVersion, inferred, options.preid);
       bump = inferred;
       reason = 'conventional-commits';
     } else {
-      nextVersion = bumpSemver(currentVersion, 'patch');
+      nextVersion = bumpSemver(currentVersion, 'patch', options.preid);
       bump = 'patch';
       reason = 'default-patch';
     }
@@ -330,6 +414,12 @@ function buildVersionPlan(
       file: 'package.json',
       summary: `version: ${targets.packageJson.version} -> ${nextVersion}`,
     });
+    if (existsSync(path.join(rootDir, 'package-lock.json')) && targets.packageJson.version !== nextVersion) {
+      filesToUpdate.push({
+        file: 'package-lock.json',
+        summary: `version: ${targets.packageJson.version} -> ${nextVersion}`,
+      });
+    }
   }
   if (targets.appJson) {
     const parts = [`expo.version: ${targets.appJson.version} -> ${nextVersion}`];
@@ -385,7 +475,7 @@ export async function checkRelease(options: CheckReleaseOptions): Promise<Releas
 
   const plan = buildVersionPlan(
     rootDir,
-    { bump: options.bump, version: options.version, notes: options.notes },
+    { bump: options.bump, version: options.version, preid: options.preid, notes: options.notes },
     targets,
     tagScheme,
     commitsSinceLastTag,
@@ -424,7 +514,7 @@ export async function checkRelease(options: CheckReleaseOptions): Promise<Releas
   let proof: ProofGateResult | undefined;
   if (options.withProof) {
     const skip = Boolean(options.skipProof || config.skipProof);
-    proof = runProofGate(rootDir, skip);
+    proof = await runProofGate(rootDir, skip);
     if (proof.status === 'fail') {
       errors.push(proof.summary);
     }
@@ -454,6 +544,7 @@ export async function prepareRelease(
     rootDir,
     bump: options.bump,
     version: options.version,
+    preid: options.preid,
     notes: options.notes,
     withProof: false,
   });
@@ -468,7 +559,7 @@ export async function prepareRelease(
   const skipProof = Boolean(options.skipProof || config.skipProof);
   const proof =
     errors.length === 0
-      ? runProofGate(rootDir, skipProof)
+      ? await runProofGate(rootDir, skipProof)
       : {
           status: 'skipped' as const,
           runner: null,
@@ -512,7 +603,7 @@ export async function prepareRelease(
     };
   }
 
-  const candidateFiles = ['package.json', 'app.json', 'CHANGELOG.md'];
+  const candidateFiles = ['package.json', 'package-lock.json', 'app.json', 'CHANGELOG.md'];
   const snapshots = new Map<string, string | null>();
   for (const rel of candidateFiles) {
     const abs = path.join(rootDir, rel);
@@ -543,6 +634,9 @@ export async function prepareRelease(
     if (check.targets.packageJson) {
       if (writePackageJsonVersion(rootDir, check.plan.nextVersion)) {
         updatedFiles.push('package.json');
+        if (writePackageLockVersion(rootDir, check.plan.nextVersion)) {
+          updatedFiles.push('package-lock.json');
+        }
       }
     }
 

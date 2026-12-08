@@ -18,6 +18,7 @@ import {
   detectTagScheme,
   formatTag,
   loadShipgateConfig,
+  parseSemver,
   parseTag,
 } from '../src/versions.js';
 
@@ -405,5 +406,132 @@ describe('Security & hardening regressions', () => {
 
     writeFileSync(path.join(dir, '.shipgate.json'), '["array"]');
     expect(loadShipgateConfig(dir)).toEqual({});
+  });
+});
+
+describe('v0.3 features: package-lock.json sync, prerelease SemVer, and --notes-file', () => {
+  it('syncs package-lock.json root version and packages[""].version when package.json is bumped', async () => {
+    const dir = makeTempRepo();
+    writeFileSync(
+      path.join(dir, 'package.json'),
+      JSON.stringify({ name: 'lock-sync-app', version: '0.4.7' }, null, 2) + '\n',
+    );
+    writeFileSync(
+      path.join(dir, 'package-lock.json'),
+      JSON.stringify(
+        {
+          name: 'lock-sync-app',
+          version: '0.4.7',
+          lockfileVersion: 3,
+          packages: {
+            '': {
+              name: 'lock-sync-app',
+              version: '0.4.7',
+            },
+            'node_modules/foo': {
+              version: '1.0.0',
+            },
+          },
+        },
+        null,
+        2,
+      ) + '\n',
+    );
+    commitAll(dir, 'chore: init');
+    execFileSync('git', ['tag', '-a', 'v0.4.7', '-m', 'v0.4.7'], { cwd: dir });
+
+    const dry = await prepareRelease({
+      rootDir: dir,
+      bump: 'patch',
+      dryRun: true,
+      skipProof: true,
+    });
+    expect(dry.ok).toBe(true);
+    expect(dry.updatedFiles).toContain('package.json');
+    expect(dry.updatedFiles).toContain('package-lock.json');
+
+    const prepared = await prepareRelease({
+      rootDir: dir,
+      bump: 'patch',
+      skipProof: true,
+    });
+    expect(prepared.ok).toBe(true);
+    expect(prepared.version).toBe('0.4.8');
+    expect(prepared.updatedFiles).toContain('package.json');
+    expect(prepared.updatedFiles).toContain('package-lock.json');
+
+    const lockAfter = JSON.parse(readFileSync(path.join(dir, 'package-lock.json'), 'utf8'));
+    expect(lockAfter.version).toBe('0.4.8');
+    expect(lockAfter.packages[''].version).toBe('0.4.8');
+    expect(lockAfter.packages['node_modules/foo'].version).toBe('1.0.0');
+  });
+
+  it('supports prerelease SemVer parsing, comparison, and --preid rc bumps (0.4.7 -> 0.5.0-rc.0 -> 0.5.0-rc.1)', async () => {
+    expect(parseSemver('0.5.0-rc.0')).toEqual({
+      major: 0,
+      minor: 5,
+      patch: 0,
+      preid: 'rc',
+      preNum: 0,
+    });
+    expect(compareSemver('0.5.0-rc.1', '0.5.0-rc.0')).toBe(1);
+    expect(compareSemver('0.5.0', '0.5.0-rc.1')).toBe(1);
+    expect(bumpSemver('0.4.7', 'minor', 'rc')).toBe('0.5.0-rc.0');
+    expect(bumpSemver('0.5.0-rc.0', 'minor', 'rc')).toBe('0.5.0-rc.1');
+    expect(formatTag('0.5.0-rc.0', { prefix: 'v', padding: 0 })).toBe('v0.5.0-rc.0');
+
+    const dir = makeTempRepo();
+    writeFileSync(
+      path.join(dir, 'package.json'),
+      JSON.stringify({ name: 'pre-app', version: '0.4.7' }, null, 2) + '\n',
+    );
+    commitAll(dir, 'chore: init');
+    execFileSync('git', ['tag', '-a', 'v0.4.7', '-m', 'v0.4.7'], { cwd: dir });
+
+    const rc0 = await prepareRelease({
+      rootDir: dir,
+      bump: 'minor',
+      preid: 'rc',
+      skipProof: true,
+    });
+    expect(rc0.ok).toBe(true);
+    expect(rc0.version).toBe('0.5.0-rc.0');
+    expect(rc0.tag).toBe('v0.5.0-rc.0');
+
+    const rc1 = await prepareRelease({
+      rootDir: dir,
+      bump: 'minor',
+      preid: 'rc',
+      skipProof: true,
+    });
+    expect(rc1.ok).toBe(true);
+    expect(rc1.version).toBe('0.5.0-rc.1');
+    expect(rc1.tag).toBe('v0.5.0-rc.1');
+  });
+
+  it('parses --preid and --notes-file CLI flags cleanly', () => {
+    const check = parseCheckArgs(['--bump', 'minor', '--preid', 'rc']);
+    expect(check).toMatchObject({
+      bump: 'minor',
+      preid: 'rc',
+    });
+
+    const prep = parsePrepareArgs([
+      '--bump',
+      'minor',
+      '--preid',
+      'beta',
+      '--notes-file',
+      'RELEASE_NOTES.md',
+      '--dry-run',
+    ]);
+    expect(prep).toMatchObject({
+      bump: 'minor',
+      preid: 'beta',
+      notesFile: 'RELEASE_NOTES.md',
+      dryRun: true,
+    });
+
+    expect(() => parseCheckArgs(['--preid', '123bad'])).toThrow(/Invalid prerelease identifier/);
   });
 });

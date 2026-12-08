@@ -4,6 +4,8 @@ export interface SemverParts {
   major: number;
   minor: number;
   patch: number;
+  preid?: string;
+  preNum?: number;
 }
 
 export interface ShipgateConfig {
@@ -126,6 +128,7 @@ export interface CheckReleaseOptions {
   rootDir: string;
   bump?: BumpKind;
   version?: string;
+  preid?: string;
   notes?: string;
   withProof?: boolean;
   skipProof?: boolean;
@@ -135,6 +138,7 @@ export interface PrepareReleaseOptions {
   rootDir: string;
   bump?: BumpKind;
   version?: string;
+  preid?: string;
   notes?: string;
   dryRun?: boolean;
   skipProof?: boolean;

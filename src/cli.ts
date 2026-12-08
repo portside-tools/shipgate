@@ -6,6 +6,7 @@ export interface ParsedCheckArgs {
   skipProof: boolean;
   bump?: BumpKind;
   version?: string;
+  preid?: string;
   notes?: string;
   json: boolean;
 }
@@ -14,7 +15,9 @@ export interface ParsedPrepareArgs {
   rootDir?: string;
   bump?: BumpKind;
   version?: string;
+  preid?: string;
   notes?: string;
+  notesFile?: string;
   dryRun: boolean;
   skipProof: boolean;
   allowDirty: boolean;
@@ -34,6 +37,14 @@ function parseBumpKind(value: string): BumpKind {
     return value;
   }
   throw new Error(`Invalid bump kind "${value}". Expected patch, minor, or major.`);
+}
+
+function parsePreid(value: string): string {
+  const trimmed = value.trim();
+  if (!/^[A-Za-z][A-Za-z0-9-]*$/.test(trimmed)) {
+    throw new Error(`Invalid prerelease identifier "${value}". Expected e.g. alpha, beta, or rc.`);
+  }
+  return trimmed;
 }
 
 export function parseCheckArgs(args: string[]): ParsedCheckArgs {
@@ -57,6 +68,9 @@ export function parseCheckArgs(args: string[]): ParsedCheckArgs {
       i++;
     } else if (arg === '--version') {
       parsed.version = takeValue(args, i, arg);
+      i++;
+    } else if (arg === '--preid') {
+      parsed.preid = parsePreid(takeValue(args, i, arg));
       i++;
     } else if (arg === '--notes') {
       parsed.notes = takeValue(args, i, arg);
@@ -90,8 +104,14 @@ export function parsePrepareArgs(args: string[]): ParsedPrepareArgs {
     } else if (arg === '--version') {
       parsed.version = takeValue(args, i, arg);
       i++;
+    } else if (arg === '--preid') {
+      parsed.preid = parsePreid(takeValue(args, i, arg));
+      i++;
     } else if (arg === '--notes') {
       parsed.notes = takeValue(args, i, arg);
+      i++;
+    } else if (arg === '--notes-file') {
+      parsed.notesFile = takeValue(args, i, arg);
       i++;
     } else if (arg === '--dry-run') {
       parsed.dryRun = true;

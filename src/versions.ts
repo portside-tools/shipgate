@@ -12,21 +12,31 @@ import type {
   TagScheme,
 } from './types.js';
 
+const PREID_RE = /^[A-Za-z][A-Za-z0-9-]*$/;
+
 export function parseSemver(raw: string): SemverParts | null {
   const trimmed = raw.trim().replace(/^v/i, '');
-  const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(trimmed);
+  const match = /^(\d+)\.(\d+)\.(\d+)(?:-([A-Za-z][A-Za-z0-9-]*)\.(\d+))?$/.exec(trimmed);
   if (!match) return null;
-  return {
+  const parts: SemverParts = {
     major: Number(match[1]),
     minor: Number(match[2]),
     patch: Number(match[3]),
   };
+  if (match[4] !== undefined && match[5] !== undefined) {
+    parts.preid = match[4];
+    parts.preNum = Number(match[5]);
+  }
+  return parts;
 }
 
 export function normalizeVersion(raw: string): string | null {
   const parsed = parseSemver(raw);
   if (!parsed) return null;
-  return `${parsed.major}.${parsed.minor}.${parsed.patch}`;
+  const base = `${parsed.major}.${parsed.minor}.${parsed.patch}`;
+  return parsed.preid !== undefined && parsed.preNum !== undefined
+    ? `${base}-${parsed.preid}.${parsed.preNum}`
+    : base;
 }
 
 export function compareSemver(a: string, b: string): number {
@@ -38,13 +48,42 @@ export function compareSemver(a: string, b: string): number {
   if (pa.major !== pb.major) return pa.major > pb.major ? 1 : -1;
   if (pa.minor !== pb.minor) return pa.minor > pb.minor ? 1 : -1;
   if (pa.patch !== pb.patch) return pa.patch > pb.patch ? 1 : -1;
+
+  const aPre = pa.preid !== undefined;
+  const bPre = pb.preid !== undefined;
+  if (!aPre && !bPre) return 0;
+  if (!aPre && bPre) return 1;
+  if (aPre && !bPre) return -1;
+
+  if (pa.preid !== pb.preid) {
+    return (pa.preid ?? '').localeCompare(pb.preid ?? '');
+  }
+  const aNum = pa.preNum ?? 0;
+  const bNum = pb.preNum ?? 0;
+  if (aNum !== bNum) return aNum > bNum ? 1 : -1;
   return 0;
 }
 
-export function bumpSemver(version: string, bump: BumpKind): string {
+export function bumpSemver(version: string, bump: BumpKind, preid?: string): string {
   const parsed = parseSemver(version);
   if (!parsed) {
     throw new Error(`Invalid semantic version: "${version}"`);
+  }
+  if (preid !== undefined) {
+    if (!PREID_RE.test(preid)) {
+      throw new Error(`Invalid prerelease identifier: "${preid}"`);
+    }
+    if (parsed.preid !== undefined) {
+      const nextNum = parsed.preid === preid ? (parsed.preNum ?? 0) + 1 : 0;
+      return `${parsed.major}.${parsed.minor}.${parsed.patch}-${preid}.${nextNum}`;
+    }
+    const base =
+      bump === 'major'
+        ? `${parsed.major + 1}.0.0`
+        : bump === 'minor'
+          ? `${parsed.major}.${parsed.minor + 1}.0`
+          : `${parsed.major}.${parsed.minor}.${parsed.patch + 1}`;
+    return `${base}-${preid}.0`;
   }
   if (bump === 'major') {
     return `${parsed.major + 1}.0.0`;
@@ -64,10 +103,10 @@ export interface ParsedTag {
 
 export function parseTag(tag: string): ParsedTag | null {
   const trimmed = tag.trim();
-  const match = /^([^\d]*)(\d+)\.(\d+)\.(\d+)$/.exec(trimmed);
+  const match = /^([^\d]*)(\d+)\.(\d+)\.(\d+)(?:-([A-Za-z][A-Za-z0-9-]*)\.(\d+))?$/.exec(trimmed);
   if (!match) return null;
 
-  const [, prefix, sMaj, sMin, sPat] = match;
+  const [, prefix, sMaj, sMin, sPat, preid, preNum] = match;
   const segments = [sMaj, sMin, sPat];
   const zeroPadded = segments.find((seg) => seg.length > 1 && seg.startsWith('0'));
   const padding = zeroPadded
@@ -76,11 +115,12 @@ export function parseTag(tag: string): ParsedTag | null {
       ? Math.min(...segments.map((seg) => seg.length))
       : 0;
 
+  const baseVersion = `${Number(sMaj)}.${Number(sMin)}.${Number(sPat)}`;
   return {
     tag: trimmed,
     prefix,
     padding,
-    version: `${Number(sMaj)}.${Number(sMin)}.${Number(sPat)}`,
+    version: preid !== undefined && preNum !== undefined ? `${baseVersion}-${preid}.${Number(preNum)}` : baseVersion,
   };
 }
 
@@ -94,7 +134,10 @@ export function formatTag(
   }
   const pad = (n: number): string =>
     scheme.padding > 0 ? String(n).padStart(scheme.padding, '0') : String(n);
-  return `${scheme.prefix}${pad(parsed.major)}.${pad(parsed.minor)}.${pad(parsed.patch)}`;
+  const base = `${scheme.prefix}${pad(parsed.major)}.${pad(parsed.minor)}.${pad(parsed.patch)}`;
+  return parsed.preid !== undefined && parsed.preNum !== undefined
+    ? `${base}-${parsed.preid}.${parsed.preNum}`
+    : base;
 }
 
 export function loadShipgateConfig(rootDir: string): ShipgateConfig {
@@ -332,6 +375,45 @@ export function writePackageJsonVersion(rootDir: string, nextVersion: string): b
 
   data.version = nextVersion;
   writeFileSync(pkgPath, `${JSON.stringify(data, null, indent)}\n`, 'utf8');
+  return true;
+}
+
+export function writePackageLockVersion(rootDir: string, nextVersion: string): boolean {
+  const lockPath = path.join(rootDir, 'package-lock.json');
+  if (!existsSync(lockPath)) return false;
+
+  const raw = readFileSync(lockPath, 'utf8');
+  const indent = detectIndent(raw);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return false;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+
+  const data = parsed as Record<string, unknown>;
+  let changed = false;
+
+  if (typeof data.version === 'string' && data.version !== nextVersion) {
+    data.version = nextVersion;
+    changed = true;
+  }
+
+  if (data.packages && typeof data.packages === 'object' && !Array.isArray(data.packages)) {
+    const packages = data.packages as Record<string, unknown>;
+    const rootEntry = packages[''];
+    if (rootEntry && typeof rootEntry === 'object' && !Array.isArray(rootEntry)) {
+      const rootPkg = rootEntry as Record<string, unknown>;
+      if (typeof rootPkg.version === 'string' && rootPkg.version !== nextVersion) {
+        rootPkg.version = nextVersion;
+        changed = true;
+      }
+    }
+  }
+
+  if (!changed) return false;
+  writeFileSync(lockPath, `${JSON.stringify(data, null, indent)}\n`, 'utf8');
   return true;
 }
 

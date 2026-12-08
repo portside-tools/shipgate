@@ -31,13 +31,13 @@ Preparing releases across TypeScript packages and Expo apps breaks in predictabl
 ## Core Design
 
 - **Zero-Config Version Target & Tag Scheme Detection (+ optional `.shipgate.json`)**:
-  - Detects `package.json` (`version`), Expo `app.json` (`expo.version`, `expo.android.versionCode`, `expo.ios.buildNumber`), and `CHANGELOG.md` latest `## [X]` header.
+  - Detects `package.json` (`version`), syncs `package-lock.json` root `version` and `packages[""].version` when present alongside `package.json`, Expo `app.json` (`expo.version`, `expo.android.versionCode`, `expo.ios.buildNumber`), and `CHANGELOG.md` latest `## [X]` header.
   - Auto-detects **Tag Scheme** from existing git tags: standard SemVer (`vX.Y.Z`) or zero-padded prefixed schemes like `NS.XX.YY.ZZ` (`NS.00.01.00`), with optional `.shipgate.json` overrides (`tagPrefix`, `versionPadding`, `skipProof`).
   - Reports **Version Drift** across manifests, `CHANGELOG.md`, and latest git tag.
 - **Smart Next-Version & Changelog Engine**:
   - If `CHANGELOG.md` already has a newer version header ahead of `package.json`/`app.json` (e.g. `0.4.8` ahead of `0.4.7`), proposes syncing to that version (`changelog-sync`) and preserves the existing section.
-  - Otherwise infers bump from conventional commits since the last tag (`!:` or `BREAKING CHANGE:` -> `major`, `feat` -> `minor`, `fix`/`perf` -> `patch`), always overridable with `--bump` or `--version`.
-  - Generates grouped Markdown (`Breaking Changes`, `Features`, `Bug Fixes`, `Performance Optimizations`) or accepts custom `--notes`, inserting cleanly before the first `## [` entry.
+  - Otherwise infers bump from conventional commits since the last tag (`!:` or `BREAKING CHANGE:` -> `major`, `feat` -> `minor`, `fix`/`perf` -> `patch`), always overridable with `--bump`, `--version`, or prerelease `--preid <alpha|beta|rc>` (e.g. `0.4.7` -> `0.5.0-rc.0` -> `0.5.0-rc.1`).
+  - Generates grouped Markdown (`Breaking Changes`, `Features`, `Bug Fixes`, `Performance Optimizations`) or accepts custom `--notes` / `--notes-file <path>`, inserting cleanly before the first `## [` entry.
   - For Expo `app.json`, bumps `expo.version` and monotonically increments existing `expo.android.versionCode` (+1) and `expo.ios.buildNumber` (+1 as string).
 - **Hard Pre-Release Gate & Local-Only Guardrails**:
   - Invokes `@saksia/proof` (`proof collect`) by default (checks `node_modules/.bin/proof`, sibling `../proof/dist/index.js`, or `PATH`; degrades gracefully to `skipped` if unavailable; `--skip-proof` / `skipProof: true` override).
@@ -58,13 +58,13 @@ Preparing releases across TypeScript packages and Expo apps breaks in predictabl
 
 ```bash
 # Audit version targets, tag scheme, drift, and proposed next version
-shipgate check [--dir <path>] [--with-proof] [--bump patch|minor|major] [--version <v>] [--json]
+shipgate check [--dir <path>] [--with-proof] [--bump patch|minor|major] [--version <v>] [--preid <alpha|beta|rc>] [--json]
 
 # Preview a release without mutating files or git
-shipgate prepare --dry-run [--dir <path>] [--bump patch|minor|major] [--version <v>] [--notes <md>]
+shipgate prepare --dry-run [--dir <path>] [--bump patch|minor|major] [--version <v>] [--preid <alpha|beta|rc>] [--notes <md>] [--notes-file <path>]
 
 # Run proof gate, bump versions & changelog, commit, and create annotated tag locally
-shipgate prepare [--dir <path>] [--bump patch|minor|major] [--version <v>] [--notes <md>] [--skip-proof] [--allow-dirty] [--json]
+shipgate prepare [--dir <path>] [--bump patch|minor|major] [--version <v>] [--preid <alpha|beta|rc>] [--notes <md>] [--notes-file <path>] [--skip-proof] [--allow-dirty] [--json]
 
 # Start the MCP server over stdio
 shipgate mcp

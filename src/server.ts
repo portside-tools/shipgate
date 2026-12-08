@@ -66,7 +66,12 @@ export function createShipgateServer(defaultRoot = process.cwd()): McpServer {
         version: z
           .string()
           .optional()
-          .describe('Optional exact target version override (e.g. "0.5.0").'),
+          .describe('Optional exact target version override (e.g. "0.5.0" or "0.5.0-rc.0").'),
+        preid: z
+          .string()
+          .regex(/^[A-Za-z][A-Za-z0-9-]*$/)
+          .optional()
+          .describe('Optional prerelease identifier (e.g. "alpha", "beta", "rc").'),
         notes: z
           .string()
           .optional()
@@ -81,7 +86,7 @@ export function createShipgateServer(defaultRoot = process.cwd()): McpServer {
           .describe('Skip @saksia/proof even if withProof is true.'),
       },
     },
-    async ({ rootDir, bump, version, notes, withProof, skipProof }) => {
+    async ({ rootDir, bump, version, preid, notes, withProof, skipProof }) => {
       try {
         const root = rootDir ?? defaultRoot;
         assertRootExists(root);
@@ -89,6 +94,7 @@ export function createShipgateServer(defaultRoot = process.cwd()): McpServer {
           rootDir: root,
           bump,
           version,
+          preid,
           notes,
           withProof,
           skipProof,
@@ -126,7 +132,12 @@ export function createShipgateServer(defaultRoot = process.cwd()): McpServer {
         version: z
           .string()
           .optional()
-          .describe('Optional exact target version override (e.g. "0.5.0").'),
+          .describe('Optional exact target version override (e.g. "0.5.0" or "0.5.0-rc.0").'),
+        preid: z
+          .string()
+          .regex(/^[A-Za-z][A-Za-z0-9-]*$/)
+          .optional()
+          .describe('Optional prerelease identifier (e.g. "alpha", "beta", "rc").'),
         notes: z
           .string()
           .optional()
@@ -145,7 +156,7 @@ export function createShipgateServer(defaultRoot = process.cwd()): McpServer {
           .describe('Allow preparing a release when the git working tree has uncommitted changes.'),
       },
     },
-    async ({ rootDir, bump, version, notes, dryRun, skipProof, allowDirty }) => {
+    async ({ rootDir, bump, version, preid, notes, dryRun, skipProof, allowDirty }) => {
       try {
         const root = rootDir ?? defaultRoot;
         assertRootExists(root);
@@ -153,6 +164,7 @@ export function createShipgateServer(defaultRoot = process.cwd()): McpServer {
           rootDir: root,
           bump,
           version,
+          preid,
           notes,
           dryRun,
           skipProof,
