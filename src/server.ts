@@ -1,0 +1,160 @@
+import { existsSync } from 'node:fs';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { z } from 'zod';
+import {
+  checkRelease,
+  formatCheckMarkdown,
+  formatPrepareMarkdown,
+  prepareRelease,
+} from './release.js';
+
+function assertRootExists(rootDir: string): void {
+  if (!existsSync(rootDir)) {
+    throw new Error(`Repository root does not exist: ${rootDir}`);
+  }
+}
+
+function errorResult(err: unknown) {
+  const text = err instanceof Error ? err.message : String(err);
+  return {
+    isError: true as const,
+    content: [{ type: 'text' as const, text }],
+  };
+}
+
+/**
+ * Create a shipgate MCP server bound to a default repository root.
+ */
+export function createShipgateServer(defaultRoot = process.cwd()): McpServer {
+  const server = new McpServer({
+    name: 'shipgate',
+    version: '0.1.0',
+  });
+
+  server.registerTool(
+    'check_release',
+    {
+      title: 'Check Release Readiness & Plan',
+      description:
+        'Read-only audit of version targets (package.json, Expo app.json, CHANGELOG.md), git tag scheme, version drift, conventional commits since last tag, and proposed next-version Release Plan. Optionally runs the @saksia/proof gate.',
+      inputSchema: {
+        rootDir: z
+          .string()
+          .optional()
+          .describe('Repository root directory (defaults to current working directory).'),
+        bump: z
+          .enum(['patch', 'minor', 'major'])
+          .optional()
+          .describe('Optional explicit SemVer bump override.'),
+        version: z
+          .string()
+          .optional()
+          .describe('Optional exact target version override (e.g. "0.5.0").'),
+        notes: z
+          .string()
+          .optional()
+          .describe('Optional custom Markdown notes for the changelog preview.'),
+        withProof: z
+          .boolean()
+          .default(false)
+          .describe('Run @saksia/proof pre-release gate during the check.'),
+        skipProof: z
+          .boolean()
+          .default(false)
+          .describe('Skip @saksia/proof even if withProof is true.'),
+      },
+    },
+    async ({ rootDir, bump, version, notes, withProof, skipProof }) => {
+      try {
+        const root = rootDir ?? defaultRoot;
+        assertRootExists(root);
+        const result = await checkRelease({
+          rootDir: root,
+          bump,
+          version,
+          notes,
+          withProof,
+          skipProof,
+        });
+        const markdown = formatCheckMarkdown(result);
+        return {
+          content: [
+            {
+              type: 'text',
+              text: JSON.stringify({ ...result, markdown }, null, 2),
+            },
+          ],
+        };
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'prepare_release',
+    {
+      title: 'Prepare Local Release Commit & Tag',
+      description:
+        'Enforce the @saksia/proof pre-release gate and clean-tree guardrails, atomically sync package.json, Expo app.json (versionCode/buildNumber), and CHANGELOG.md, and create a local release commit and annotated git tag without pushing. Supports dryRun: true preview.',
+      inputSchema: {
+        rootDir: z
+          .string()
+          .optional()
+          .describe('Repository root directory (defaults to current working directory).'),
+        bump: z
+          .enum(['patch', 'minor', 'major'])
+          .optional()
+          .describe('Optional explicit SemVer bump override.'),
+        version: z
+          .string()
+          .optional()
+          .describe('Optional exact target version override (e.g. "0.5.0").'),
+        notes: z
+          .string()
+          .optional()
+          .describe('Optional custom Markdown release notes for CHANGELOG.md.'),
+        dryRun: z
+          .boolean()
+          .default(false)
+          .describe('Preview planned changes and run guardrails without mutating files or git.'),
+        skipProof: z
+          .boolean()
+          .default(false)
+          .describe('Bypass the @saksia/proof pre-release gate.'),
+        allowDirty: z
+          .boolean()
+          .default(false)
+          .describe('Allow preparing a release when the git working tree has uncommitted changes.'),
+      },
+    },
+    async ({ rootDir, bump, version, notes, dryRun, skipProof, allowDirty }) => {
+      try {
+        const root = rootDir ?? defaultRoot;
+        assertRootExists(root);
+        const result = await prepareRelease({
+          rootDir: root,
+          bump,
+          version,
+          notes,
+          dryRun,
+          skipProof,
+          allowDirty,
+        });
+        const markdown = formatPrepareMarkdown(result);
+        return {
+          content: [
+            {
+              type: 'text',
+              text: JSON.stringify({ ...result, markdown }, null, 2),
+            },
+          ],
+        };
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  return server;
+}
