@@ -46,7 +46,7 @@ export interface DetectedTargets {
 }
 
 export type DriftKind =
-  | 'manifest-mismatch'
+  | 'target-mismatch'
   | 'changelog-ahead'
   | 'changelog-behind'
   | 'tag-ahead'

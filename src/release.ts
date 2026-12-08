@@ -27,7 +27,7 @@ import {
   detectTargets,
   detectVersionDrift,
   formatTag,
-  getCanonicalManifestVersion,
+  getCanonicalTargetVersion,
   loadShipgateConfig,
   normalizeVersion,
   writeAppJsonVersion,
@@ -232,7 +232,7 @@ function buildVersionPlan(
   tagScheme: ReturnType<typeof detectTagScheme>,
   commits: ConventionalCommit[],
 ): VersionPlan {
-  const currentVersion = getCanonicalManifestVersion(targets, tagScheme);
+  const currentVersion = getCanonicalTargetVersion(targets, tagScheme);
   let nextVersion: string;
   let bump: VersionPlan['bump'];
   let reason: VersionPlan['reason'];

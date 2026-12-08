@@ -1,0 +1,295 @@
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  buildChangelogSection,
+  extractLatestChangelogVersion,
+  inferBumpFromCommits,
+  mergeChangelog,
+  parseConventionalCommit,
+} from '../src/changelog.js';
+import { parseCheckArgs, parsePrepareArgs } from '../src/cli.js';
+import { checkRelease, prepareRelease } from '../src/release.js';
+import {
+  bumpSemver,
+  compareSemver,
+  detectTagScheme,
+  formatTag,
+  parseTag,
+} from '../src/versions.js';
+
+const tempDirs: string[] = [];
+
+function makeTempRepo(): string {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'shipgate-test-'));
+  tempDirs.push(dir);
+  execFileSync('git', ['init', '-b', 'main'], { cwd: dir, stdio: 'ignore' });
+  execFileSync('git', ['config', 'user.email', 'test@shipgate.local'], {
+    cwd: dir,
+    stdio: 'ignore',
+  });
+  execFileSync('git', ['config', 'user.name', 'Shipgate Test'], {
+    cwd: dir,
+    stdio: 'ignore',
+  });
+  return dir;
+}
+
+function commitAll(dir: string, message: string): void {
+  execFileSync('git', ['add', '-A'], { cwd: dir, stdio: 'ignore' });
+  execFileSync('git', ['commit', '-m', message], { cwd: dir, stdio: 'ignore' });
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()!;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe('versions & tag schemes', () => {
+  it('parses, compares, and bumps SemVer cleanly', () => {
+    expect(compareSemver('0.4.8', '0.4.7')).toBe(1);
+    expect(compareSemver('1.0.0', '1.0.0')).toBe(0);
+    expect(compareSemver('0.9.9', '1.0.0')).toBe(-1);
+
+    expect(bumpSemver('0.4.7', 'patch')).toBe('0.4.8');
+    expect(bumpSemver('0.4.7', 'minor')).toBe('0.5.0');
+    expect(bumpSemver('0.4.7', 'major')).toBe('1.0.0');
+  });
+
+  it('auto-detects standard vX.Y.Z and zero-padded NS.XX.YY.ZZ tag schemes', () => {
+    const semverScheme = detectTagScheme(['v0.1.0', 'v0.2.3', 'v0.2.1']);
+    expect(semverScheme).toMatchObject({
+      prefix: 'v',
+      padding: 0,
+      source: 'git-tags',
+      latestTag: 'v0.2.3',
+      latestVersion: '0.2.3',
+    });
+    expect(formatTag('0.2.4', semverScheme)).toBe('v0.2.4');
+
+    const nsTag = parseTag('NS.00.01.00');
+    expect(nsTag).toMatchObject({
+      prefix: 'NS.',
+      padding: 2,
+      version: '0.1.0',
+    });
+
+    const nsScheme = detectTagScheme(['NS.00.00.05', 'NS.00.01.00']);
+    expect(nsScheme).toMatchObject({
+      prefix: 'NS.',
+      padding: 2,
+      source: 'git-tags',
+      latestTag: 'NS.00.01.00',
+      latestVersion: '0.1.0',
+    });
+    expect(formatTag('0.1.1', nsScheme)).toBe('NS.00.01.01');
+    expect(formatTag('1.2.0', nsScheme)).toBe('NS.01.02.00');
+  });
+
+  it('respects .shipgate.json config overrides for tag scheme', () => {
+    const scheme = detectTagScheme(['v0.1.0'], {
+      tagPrefix: 'REL.',
+      versionPadding: 2,
+    });
+    expect(scheme.source).toBe('config');
+    expect(formatTag('0.2.0', scheme)).toBe('REL.00.02.00');
+  });
+});
+
+describe('changelog smart merge & conventional commits', () => {
+  it('infers bump levels from conventional commits', () => {
+    const patchCommits = [parseConventionalCommit('abc', 'fix(auth): handle token expiry')];
+    expect(inferBumpFromCommits(patchCommits)).toBe('patch');
+
+    const minorCommits = [
+      parseConventionalCommit('abc', 'fix: typo'),
+      parseConventionalCommit('def', 'feat(ui): add dark mode toggle'),
+    ];
+    expect(inferBumpFromCommits(minorCommits)).toBe('minor');
+
+    const majorCommits = [
+      parseConventionalCommit('abc', 'feat!: drop Node 18 support'),
+    ];
+    expect(inferBumpFromCommits(majorCommits)).toBe('major');
+
+    const bodyBreaking = [
+      parseConventionalCommit('abc', 'refactor: rewrite api', 'BREAKING CHANGE: removed v1'),
+    ];
+    expect(inferBumpFromCommits(bodyBreaking)).toBe('major');
+  });
+
+  it('builds grouped Markdown sections and inserts before the first ## [ entry', () => {
+    const commits = [
+      parseConventionalCommit('1', 'feat(cli): add dry-run mode'),
+      parseConventionalCommit('2', 'fix: handle missing changelog'),
+      parseConventionalCommit('3', 'perf(git): batch log parsing'),
+    ];
+    const section = buildChangelogSection('0.2.0', commits, { date: '2026-12-08' });
+    expect(section).toContain('## [0.2.0] - 2026-12-08');
+    expect(section).toContain('### Features');
+    expect(section).toContain('- **cli:** add dry-run mode');
+    expect(section).toContain('### Bug Fixes');
+    expect(section).toContain('### Performance Optimizations');
+
+    const existing = `# Changelog\n\nIntro line.\n\n## [0.1.0] - 2026-11-01\n\n- Initial release.\n`;
+    const merged = mergeChangelog(existing, '0.2.0', section);
+    expect(merged.preserved).toBe(false);
+    expect(merged.content.indexOf('## [0.2.0]')).toBeLessThan(
+      merged.content.indexOf('## [0.1.0]'),
+    );
+  });
+
+  it('preserves existing CHANGELOG.md section if target version header already exists', () => {
+    const existing = `# Changelog\n\n## [0.4.8] - 2026-12-08\n\n### Features\n\n- Handcrafted release notes.\n\n## [0.4.7] - 2026-11-20\n\n- Previous release.\n`;
+    expect(extractLatestChangelogVersion(existing)?.version).toBe('0.4.8');
+
+    const merged = mergeChangelog(existing, '0.4.8', '## [0.4.8] - 2026-12-08\n\n- Auto');
+    expect(merged.preserved).toBe(true);
+    expect(merged.content).toBe(existing);
+  });
+});
+
+describe('release check & prepare end-to-end in temp git repos', () => {
+  it('proposes changelog-sync when CHANGELOG.md is ahead of package.json and app.json', async () => {
+    const dir = makeTempRepo();
+    writeFileSync(
+      path.join(dir, 'package.json'),
+      JSON.stringify({ name: 'demo-app', version: '0.4.7' }, null, 2) + '\n',
+    );
+    writeFileSync(
+      path.join(dir, 'app.json'),
+      JSON.stringify(
+        {
+          expo: {
+            name: 'Demo',
+            version: '0.4.7',
+            android: { versionCode: 12 },
+            ios: { buildNumber: '12' },
+          },
+        },
+        null,
+        2,
+      ) + '\n',
+    );
+    writeFileSync(
+      path.join(dir, 'CHANGELOG.md'),
+      `# Changelog\n\n## [0.4.8] - 2026-12-08\n\n### Features\n\n- Ready to ship.\n\n## [0.4.7] - 2026-11-01\n\n- Old.\n`,
+    );
+    commitAll(dir, 'chore: initial commit');
+    execFileSync('git', ['tag', '-a', 'v0.4.7', '-m', 'v0.4.7'], { cwd: dir });
+
+    const check = await checkRelease({ rootDir: dir });
+    expect(check.ok).toBe(true);
+    expect(check.drift.some((d) => d.kind === 'changelog-ahead')).toBe(true);
+    expect(check.plan.reason).toBe('changelog-sync');
+    expect(check.plan.nextVersion).toBe('0.4.8');
+    expect(check.plan.nextTag).toBe('v0.4.8');
+    expect(check.plan.preserveExistingChangelogSection).toBe(true);
+
+    // Dry-run does not mutate files or create tags
+    const dry = await prepareRelease({ rootDir: dir, dryRun: true, skipProof: true });
+    expect(dry.ok).toBe(true);
+    expect(dry.dryRun).toBe(true);
+    expect(dry.commitSha).toBeNull();
+    expect(JSON.parse(readFileSync(path.join(dir, 'package.json'), 'utf8')).version).toBe('0.4.7');
+
+    // Real prepare updates package.json + app.json (versionCode & buildNumber), preserves CHANGELOG.md, commits & tags
+    const prepared = await prepareRelease({ rootDir: dir, skipProof: true });
+    expect(prepared.ok).toBe(true);
+    expect(prepared.version).toBe('0.4.8');
+    expect(prepared.tag).toBe('v0.4.8');
+    expect(prepared.commitSha).toBeTruthy();
+    expect(prepared.updatedFiles).toEqual(['package.json', 'app.json']);
+
+    const pkgAfter = JSON.parse(readFileSync(path.join(dir, 'package.json'), 'utf8'));
+    expect(pkgAfter.version).toBe('0.4.8');
+
+    const appAfter = JSON.parse(readFileSync(path.join(dir, 'app.json'), 'utf8'));
+    expect(appAfter.expo.version).toBe('0.4.8');
+    expect(appAfter.expo.android.versionCode).toBe(13);
+    expect(appAfter.expo.ios.buildNumber).toBe('13');
+
+    const tags = execFileSync('git', ['tag', '--list'], { cwd: dir, encoding: 'utf8' });
+    expect(tags.split(/\r?\n/)).toContain('v0.4.8');
+
+    const lastMsg = execFileSync('git', ['log', '-1', '--pretty=%s'], {
+      cwd: dir,
+      encoding: 'utf8',
+    }).trim();
+    expect(lastMsg).toBe('chore(release): v0.4.8');
+  });
+
+  it('supports NS.XX.YY.ZZ tags, conventional commit inference, non-default branch warning, and dirty guardrail', async () => {
+    const dir = makeTempRepo();
+    writeFileSync(
+      path.join(dir, 'package.json'),
+      JSON.stringify({ name: 'ns-app', version: '0.1.0' }, null, 2) + '\n',
+    );
+    commitAll(dir, 'chore: init');
+    execFileSync('git', ['tag', '-a', 'NS.00.01.00', '-m', 'NS.00.01.00'], { cwd: dir });
+
+    // Switch to a feature branch (should warn, NOT block)
+    execFileSync('git', ['checkout', '-b', 'release/next'], { cwd: dir, stdio: 'ignore' });
+    writeFileSync(path.join(dir, 'feature.txt'), 'hello\n');
+    commitAll(dir, 'feat(core): add offline sync');
+
+    // Create an uncommitted file to verify dirty guardrail
+    writeFileSync(path.join(dir, 'untracked.tmp'), 'dirty\n');
+    const blocked = await prepareRelease({ rootDir: dir, skipProof: true });
+    expect(blocked.ok).toBe(false);
+    expect(blocked.errors.some((e) => e.includes('not clean'))).toBe(true);
+
+    // Clean up dirty file and run prepare
+    rmSync(path.join(dir, 'untracked.tmp'));
+    const prepared = await prepareRelease({ rootDir: dir, skipProof: true });
+    expect(prepared.ok).toBe(true);
+    expect(prepared.version).toBe('0.2.0');
+    expect(prepared.tag).toBe('NS.00.02.00');
+    expect(prepared.warnings.some((w) => w.includes('release/next'))).toBe(true);
+
+    const changelog = readFileSync(path.join(dir, 'CHANGELOG.md'), 'utf8');
+    expect(changelog).toContain('## [0.2.0]');
+    expect(changelog).toContain('- **core:** add offline sync');
+
+    const tags = execFileSync('git', ['tag', '--list'], { cwd: dir, encoding: 'utf8' });
+    expect(tags.split(/\r?\n/)).toContain('NS.00.02.00');
+  });
+});
+
+describe('CLI flag parsing', () => {
+  it('parses check and prepare arguments', () => {
+    const check = parseCheckArgs(['--dir', './app', '--with-proof', '--bump', 'minor', '--json']);
+    expect(check).toMatchObject({
+      rootDir: './app',
+      withProof: true,
+      bump: 'minor',
+      json: true,
+    });
+
+    const prep = parsePrepareArgs([
+      '--dir',
+      './app',
+      '--version',
+      '1.2.3',
+      '--notes',
+      '- Custom note',
+      '--dry-run',
+      '--skip-proof',
+      '--allow-dirty',
+      '--json',
+    ]);
+    expect(prep).toMatchObject({
+      rootDir: './app',
+      version: '1.2.3',
+      notes: '- Custom note',
+      dryRun: true,
+      skipProof: true,
+      allowDirty: true,
+      json: true,
+    });
+  });
+});

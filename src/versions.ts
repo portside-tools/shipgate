@@ -233,7 +233,7 @@ export function detectTargets(rootDir: string): DetectedTargets {
   };
 }
 
-export function getCanonicalManifestVersion(
+export function getCanonicalTargetVersion(
   targets: DetectedTargets,
   tagScheme: TagScheme,
 ): string {
@@ -255,38 +255,38 @@ export function detectVersionDrift(
 
   if (pkgVer && appVer && compareSemver(pkgVer, appVer) !== 0) {
     issues.push({
-      kind: 'manifest-mismatch',
+      kind: 'target-mismatch',
       message: `package.json (${pkgVer}) does not match app.json expo.version (${appVer}).`,
     });
   }
 
-  const manifestVer = pkgVer ?? appVer;
-  if (manifestVer && targets.changelog.latestVersion) {
-    const cmp = compareSemver(targets.changelog.latestVersion, manifestVer);
+  const targetVer = pkgVer ?? appVer;
+  if (targetVer && targets.changelog.latestVersion) {
+    const cmp = compareSemver(targets.changelog.latestVersion, targetVer);
     if (cmp > 0) {
       issues.push({
         kind: 'changelog-ahead',
-        message: `CHANGELOG.md (${targets.changelog.latestVersion}) is ahead of manifest version (${manifestVer}).`,
+        message: `CHANGELOG.md (${targets.changelog.latestVersion}) is ahead of version target (${targetVer}).`,
       });
     } else if (cmp < 0) {
       issues.push({
         kind: 'changelog-behind',
-        message: `CHANGELOG.md (${targets.changelog.latestVersion}) is behind manifest version (${manifestVer}).`,
+        message: `CHANGELOG.md (${targets.changelog.latestVersion}) is behind version target (${targetVer}).`,
       });
     }
   }
 
-  if (manifestVer && tagScheme.latestVersion) {
-    const cmp = compareSemver(tagScheme.latestVersion, manifestVer);
+  if (targetVer && tagScheme.latestVersion) {
+    const cmp = compareSemver(tagScheme.latestVersion, targetVer);
     if (cmp > 0) {
       issues.push({
         kind: 'tag-ahead',
-        message: `Latest git tag ${tagScheme.latestTag} (${tagScheme.latestVersion}) is ahead of manifest version (${manifestVer}).`,
+        message: `Latest git tag ${tagScheme.latestTag} (${tagScheme.latestVersion}) is ahead of version target (${targetVer}).`,
       });
     } else if (cmp < 0) {
       issues.push({
         kind: 'tag-behind',
-        message: `Latest git tag ${tagScheme.latestTag} (${tagScheme.latestVersion}) is behind manifest version (${manifestVer}).`,
+        message: `Latest git tag ${tagScheme.latestTag} (${tagScheme.latestVersion}) is behind version target (${targetVer}).`,
       });
     }
   }
