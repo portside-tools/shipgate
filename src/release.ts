@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -37,12 +37,42 @@ import {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+const MAX_BUFFER_BYTES = 20 * 1024 * 1024;
+
+function escapeCmdArg(arg: string): string {
+  if (arg.length === 0) return '""';
+  const needsQuotes = /[\s"]/.test(arg);
+  if (!needsQuotes) {
+    return arg.replace(/([%^|&<>()])/g, '^$1');
+  }
+  const escaped = arg.replace(/"/g, '\\"').replace(/%/g, '"^%"');
+  return `"${escaped}"`;
+}
+
+function isSafeTagString(tag: string): boolean {
+  return Boolean(tag) && !tag.startsWith('-') && !/[\s\x00-\x1f\x7f]/.test(tag);
+}
+
+function validateTagFormat(rootDir: string, tag: string, isGitRepo: boolean): string | null {
+  if (!isSafeTagString(tag)) {
+    return `Invalid git tag name "${tag}": must not start with "-" or contain whitespace/control characters.`;
+  }
+  if (isGitRepo) {
+    const check = runGit(rootDir, ['check-ref-format', `refs/tags/${tag}`]);
+    if (!check.ok) {
+      return `Invalid git tag name "${tag}": rejected by git check-ref-format.`;
+    }
+  }
+  return null;
+}
+
 function runGit(rootDir: string, args: string[]): { ok: boolean; stdout: string; stderr: string } {
   try {
     const stdout = execFileSync('git', args, {
       cwd: rootDir,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
+      maxBuffer: MAX_BUFFER_BYTES,
     });
     return { ok: true, stdout, stderr: '' };
   } catch (err) {
@@ -84,7 +114,7 @@ export function getGitStatus(rootDir: string): GitStatusInfo {
     isGitRepo: true,
     branch,
     isDefaultBranch,
-    clean: dirtyFiles.length === 0,
+    clean: statusRes.ok && dirtyFiles.length === 0,
     dirtyFiles,
   };
 }
@@ -102,8 +132,11 @@ export function getCommitsSinceTag(
   rootDir: string,
   latestTag: string | null,
 ): ConventionalCommit[] {
+  if (latestTag && !isSafeTagString(latestTag)) {
+    return [];
+  }
   const range = latestTag ? `${latestTag}..HEAD` : 'HEAD';
-  const res = runGit(rootDir, ['log', range, '--format=%H%x1f%s%x1f%b%x1e']);
+  const res = runGit(rootDir, ['log', '--format=%H%x1f%s%x1f%b%x1e', '--end-of-options', range, '--']);
   if (!res.ok || !res.stdout.trim()) return [];
 
   const records = res.stdout.split('\x1e').filter((r) => r.trim().length > 0);
@@ -119,14 +152,9 @@ export function getCommitsSinceTag(
 }
 
 function resolveProofRunner(rootDir: string): { command: string; argsPrefix: string[]; label: string } | null {
-  const localBin = path.join(
-    rootDir,
-    'node_modules',
-    '.bin',
-    process.platform === 'win32' ? 'proof.cmd' : 'proof',
-  );
-  if (existsSync(localBin)) {
-    return { command: localBin, argsPrefix: [], label: localBin };
+  const localJsEntry = path.join(rootDir, 'node_modules', '@saksia', 'proof', 'dist', 'index.js');
+  if (existsSync(localJsEntry)) {
+    return { command: process.execPath, argsPrefix: [localJsEntry], label: localJsEntry };
   }
 
   const siblingFromRoot = path.resolve(rootDir, '..', 'proof', 'dist', 'index.js');
@@ -139,14 +167,24 @@ function resolveProofRunner(rootDir: string): { command: string; argsPrefix: str
     return { command: process.execPath, argsPrefix: [siblingFromShipgate], label: siblingFromShipgate };
   }
 
-  const pathCmd = process.platform === 'win32' ? 'proof.cmd' : 'proof';
-  const probe = spawnSync(pathCmd, ['--help'], {
+  const localBin = path.join(
+    rootDir,
+    'node_modules',
+    '.bin',
+    process.platform === 'win32' ? 'proof.cmd' : 'proof',
+  );
+  if (existsSync(localBin)) {
+    return { command: localBin, argsPrefix: [], label: localBin };
+  }
+
+  const locator = process.platform === 'win32' ? 'where' : 'which';
+  const probe = spawnSync(locator, ['proof'], {
     cwd: rootDir,
     encoding: 'utf8',
-    shell: process.platform === 'win32',
     stdio: 'pipe',
   });
   if (!probe.error && probe.status === 0) {
+    const pathCmd = process.platform === 'win32' ? 'proof.cmd' : 'proof';
     return { command: pathCmd, argsPrefix: [], label: pathCmd };
   }
 
@@ -183,26 +221,31 @@ export function runProofGate(rootDir: string, skipProof: boolean): ProofGateResu
     };
   }
 
-  const useShell = process.platform === 'win32' && runner.command.toLowerCase().endsWith('.cmd');
-  const res = spawnSync(
-    runner.command,
-    [...runner.argsPrefix, 'collect', '--dir', rootDir, '--json'],
-    {
-      cwd: rootDir,
-      encoding: 'utf8',
-      shell: useShell,
-      stdio: 'pipe',
-    },
-  );
+  const runnerArgs = [...runner.argsPrefix, 'collect', '--dir', rootDir, '--json'];
+  const useCmdWrapper = process.platform === 'win32' && /\.(cmd|bat)$/i.test(runner.command);
+  const spawnCmd = useCmdWrapper ? 'cmd.exe' : runner.command;
+  const spawnArgs = useCmdWrapper
+    ? ['/d', '/s', '/c', `"${[escapeCmdArg(runner.command), ...runnerArgs.map(escapeCmdArg)].join(' ')}"`]
+    : runnerArgs;
+
+  const res = spawnSync(spawnCmd, spawnArgs, {
+    cwd: rootDir,
+    encoding: 'utf8',
+    shell: false,
+    windowsVerbatimArguments: useCmdWrapper,
+    windowsHide: true,
+    stdio: 'pipe',
+    maxBuffer: MAX_BUFFER_BYTES,
+  });
 
   const durationMs = Date.now() - startedAt;
 
   if (res.error) {
     return {
-      status: 'skipped',
+      status: 'fail',
       runner: runner.label,
       durationMs,
-      summary: `Unable to execute @saksia/proof (${res.error.message}); gate skipped.`,
+      summary: `Pre-release @saksia/proof execution failed (${res.error.message}).`,
     };
   }
 
@@ -351,6 +394,11 @@ export async function checkRelease(options: CheckReleaseOptions): Promise<Releas
   const warnings: string[] = [];
   const errors: string[] = [];
 
+  const tagError = validateTagFormat(rootDir, plan.nextTag, git.isGitRepo);
+  if (tagError) {
+    errors.push(tagError);
+  }
+
   if (!git.isGitRepo) {
     errors.push(`Not a git repository: ${rootDir}`);
   } else {
@@ -464,52 +512,82 @@ export async function prepareRelease(
     };
   }
 
+  const candidateFiles = ['package.json', 'app.json', 'CHANGELOG.md'];
+  const snapshots = new Map<string, string | null>();
+  for (const rel of candidateFiles) {
+    const abs = path.join(rootDir, rel);
+    snapshots.set(rel, existsSync(abs) ? readFileSync(abs, 'utf8') : null);
+  }
+
+  const rollback = (): void => {
+    for (const [rel, original] of snapshots.entries()) {
+      const abs = path.join(rootDir, rel);
+      try {
+        if (original === null) {
+          if (existsSync(abs)) {
+            rmSync(abs, { force: true });
+          }
+        } else {
+          writeFileSync(abs, original, 'utf8');
+        }
+      } catch {
+        // Best-effort restore
+      }
+    }
+    runGit(rootDir, ['reset', 'HEAD', '--', ...candidateFiles]);
+  };
+
   const updatedFiles: string[] = [];
 
-  if (check.targets.packageJson) {
-    if (writePackageJsonVersion(rootDir, check.plan.nextVersion)) {
-      updatedFiles.push('package.json');
+  try {
+    if (check.targets.packageJson) {
+      if (writePackageJsonVersion(rootDir, check.plan.nextVersion)) {
+        updatedFiles.push('package.json');
+      }
     }
-  }
 
-  if (check.targets.appJson) {
-    const expoOutcome = writeAppJsonVersion(rootDir, check.plan.nextVersion);
-    if (expoOutcome.updated) {
-      updatedFiles.push('app.json');
+    if (check.targets.appJson) {
+      const expoOutcome = writeAppJsonVersion(rootDir, check.plan.nextVersion);
+      if (expoOutcome.updated) {
+        updatedFiles.push('app.json');
+      }
     }
-  }
 
-  const changelogPath = path.join(rootDir, 'CHANGELOG.md');
-  const existingChangelog = existsSync(changelogPath)
-    ? readFileSync(changelogPath, 'utf8')
-    : null;
-  const merged = mergeChangelog(
-    existingChangelog,
-    check.plan.nextVersion,
-    check.plan.changelogSectionPreview,
-    check.plan.nextTag,
-  );
+    const changelogPath = path.join(rootDir, 'CHANGELOG.md');
+    const existingChangelog = existsSync(changelogPath)
+      ? readFileSync(changelogPath, 'utf8')
+      : null;
+    const merged = mergeChangelog(
+      existingChangelog,
+      check.plan.nextVersion,
+      check.plan.changelogSectionPreview,
+      check.plan.nextTag,
+    );
 
-  if (!merged.preserved) {
-    writeFileSync(changelogPath, merged.content, 'utf8');
-    updatedFiles.push('CHANGELOG.md');
-  }
-
-  if (updatedFiles.length > 0) {
-    const addRes = runGit(rootDir, ['add', '--', ...updatedFiles]);
-    if (!addRes.ok) {
-      throw new Error(`Failed to stage release files: ${addRes.stderr}`);
+    if (!merged.preserved) {
+      writeFileSync(changelogPath, merged.content, 'utf8');
+      updatedFiles.push('CHANGELOG.md');
     }
-  }
 
-  const commitArgs =
-    updatedFiles.length > 0
-      ? ['commit', '-m', `chore(release): ${check.plan.nextTag}`]
-      : ['commit', '--allow-empty', '-m', `chore(release): ${check.plan.nextTag}`];
+    if (updatedFiles.length > 0) {
+      const addRes = runGit(rootDir, ['add', '--', ...updatedFiles]);
+      if (!addRes.ok) {
+        throw new Error(`Failed to stage release files: ${addRes.stderr}`);
+      }
+    }
 
-  const commitRes = runGit(rootDir, commitArgs);
-  if (!commitRes.ok) {
-    throw new Error(`Failed to create release commit: ${commitRes.stderr || commitRes.stdout}`);
+    const commitArgs =
+      updatedFiles.length > 0
+        ? ['commit', '--only', '-m', `chore(release): ${check.plan.nextTag}`, '--', ...updatedFiles]
+        : ['commit', '--allow-empty', '-m', `chore(release): ${check.plan.nextTag}`];
+
+    const commitRes = runGit(rootDir, commitArgs);
+    if (!commitRes.ok) {
+      throw new Error(`Failed to create release commit: ${commitRes.stderr || commitRes.stdout}`);
+    }
+  } catch (err) {
+    rollback();
+    throw err;
   }
 
   const shaRes = runGit(rootDir, ['rev-parse', '--short', 'HEAD']);
@@ -518,9 +596,10 @@ export async function prepareRelease(
   const tagRes = runGit(rootDir, [
     'tag',
     '-a',
-    check.plan.nextTag,
     '-m',
     `Release ${check.plan.nextTag}`,
+    '--end-of-options',
+    check.plan.nextTag,
   ]);
   if (!tagRes.ok) {
     throw new Error(`Failed to create annotated tag ${check.plan.nextTag}: ${tagRes.stderr}`);

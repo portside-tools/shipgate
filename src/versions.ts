@@ -70,7 +70,11 @@ export function parseTag(tag: string): ParsedTag | null {
   const [, prefix, sMaj, sMin, sPat] = match;
   const segments = [sMaj, sMin, sPat];
   const zeroPadded = segments.find((seg) => seg.length > 1 && seg.startsWith('0'));
-  const padding = zeroPadded ? zeroPadded.length : 0;
+  const padding = zeroPadded
+    ? zeroPadded.length
+    : segments.every((seg) => seg.length >= 2)
+      ? Math.min(...segments.map((seg) => seg.length))
+      : 0;
 
   return {
     tag: trimmed,
@@ -97,8 +101,19 @@ export function loadShipgateConfig(rootDir: string): ShipgateConfig {
   const configPath = path.join(rootDir, '.shipgate.json');
   if (!existsSync(configPath)) return {};
 
-  const raw = readFileSync(configPath, 'utf8');
-  const data = JSON.parse(raw) as Record<string, unknown>;
+  let parsed: unknown;
+  try {
+    const raw = readFileSync(configPath, 'utf8');
+    parsed = JSON.parse(raw);
+  } catch {
+    return {};
+  }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return {};
+  }
+
+  const data = parsed as Record<string, unknown>;
   const config: ShipgateConfig = {};
 
   if (typeof data.tagPrefix === 'string') {
@@ -202,7 +217,9 @@ export function detectTargets(rootDir: string): DetectedTargets {
         path: 'app.json',
         version: expo.version.trim(),
         androidVersionCode:
-          typeof android?.versionCode === 'number' ? android.versionCode : undefined,
+          typeof android?.versionCode === 'number' && Number.isInteger(android.versionCode)
+            ? android.versionCode
+            : undefined,
         iosBuildNumber:
           typeof ios?.buildNumber === 'string' ? ios.buildNumber : undefined,
       };
@@ -260,7 +277,12 @@ export function detectVersionDrift(
     });
   }
 
-  const targetVer = pkgVer ?? appVer;
+  const targetVer =
+    pkgVer && appVer
+      ? compareSemver(pkgVer, appVer) >= 0
+        ? pkgVer
+        : appVer
+      : (pkgVer ?? appVer);
   if (targetVer && targets.changelog.latestVersion) {
     const cmp = compareSemver(targets.changelog.latestVersion, targetVer);
     if (cmp > 0) {
@@ -306,7 +328,7 @@ export function writePackageJsonVersion(rootDir: string, nextVersion: string): b
   const raw = readFileSync(pkgPath, 'utf8');
   const indent = detectIndent(raw);
   const data = JSON.parse(raw) as Record<string, unknown>;
-  if (typeof data.version !== 'string') return false;
+  if (typeof data.version !== 'string' || data.version === nextVersion) return false;
 
   data.version = nextVersion;
   writeFileSync(pkgPath, `${JSON.stringify(data, null, indent)}\n`, 'utf8');
@@ -336,7 +358,7 @@ export function writeAppJsonVersion(rootDir: string, nextVersion: string): ExpoB
   let androidVersionCode: number | undefined;
   if (expo.android && typeof expo.android === 'object') {
     const android = expo.android as Record<string, unknown>;
-    if (typeof android.versionCode === 'number' && Number.isFinite(android.versionCode)) {
+    if (typeof android.versionCode === 'number' && Number.isInteger(android.versionCode)) {
       androidVersionCode = android.versionCode + 1;
       android.versionCode = androidVersionCode;
     }

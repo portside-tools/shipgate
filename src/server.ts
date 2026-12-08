@@ -1,4 +1,6 @@
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import {
@@ -7,6 +9,21 @@ import {
   formatPrepareMarkdown,
   prepareRelease,
 } from './release.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+function readPackageVersion(): string {
+  try {
+    const pkgPath = path.resolve(__dirname, '..', 'package.json');
+    const parsed = JSON.parse(readFileSync(pkgPath, 'utf8')) as { version?: unknown };
+    return typeof parsed.version === 'string' && parsed.version.trim()
+      ? parsed.version.trim()
+      : '0.1.0';
+  } catch {
+    return '0.1.0';
+  }
+}
 
 function assertRootExists(rootDir: string): void {
   if (!existsSync(rootDir)) {
@@ -28,7 +45,7 @@ function errorResult(err: unknown) {
 export function createShipgateServer(defaultRoot = process.cwd()): McpServer {
   const server = new McpServer({
     name: 'shipgate',
-    version: '0.1.0',
+    version: readPackageVersion(),
   });
 
   server.registerTool(

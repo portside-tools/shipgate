@@ -17,6 +17,7 @@ import {
   compareSemver,
   detectTagScheme,
   formatTag,
+  loadShipgateConfig,
   parseTag,
 } from '../src/versions.js';
 
@@ -291,5 +292,118 @@ describe('CLI flag parsing', () => {
       allowDirty: true,
       json: true,
     });
+  });
+});
+
+describe('Security & hardening regressions', () => {
+  it('inserts new changelog section below ## [Unreleased] and preserves CRLF line endings', () => {
+    const existing = [
+      '# Changelog',
+      '',
+      '## [Unreleased]',
+      '',
+      '- Upcoming item',
+      '',
+      '## [0.1.0] - 2026-11-01',
+      '',
+      '- Initial release.',
+      '',
+    ].join('\r\n');
+
+    const section = '## [0.2.0] - 2026-12-08\n\n### Features\n\n- Added feature.';
+    const merged = mergeChangelog(existing, '0.2.0', section);
+    expect(merged.preserved).toBe(false);
+    expect(merged.content).toContain('\r\n');
+    expect(merged.content.replace(/\r\n/g, '')).not.toContain('\n');
+
+    const idxUnreleased = merged.content.indexOf('## [Unreleased]');
+    const idxNew = merged.content.indexOf('## [0.2.0]');
+    const idxOld = merged.content.indexOf('## [0.1.0]');
+    expect(idxUnreleased).toBeLessThan(idxNew);
+    expect(idxNew).toBeLessThan(idxOld);
+  });
+
+  it('does not commit unrelated pre-staged files when --allow-dirty is enabled', async () => {
+    const dir = makeTempRepo();
+    writeFileSync(
+      path.join(dir, 'package.json'),
+      JSON.stringify({ name: 'dirty-safe', version: '0.1.0' }, null, 2) + '\n',
+    );
+    commitAll(dir, 'chore: init');
+    execFileSync('git', ['tag', '-a', 'v0.1.0', '-m', 'v0.1.0'], { cwd: dir });
+
+    // Stage an unrelated WIP file before running prepareRelease with allowDirty
+    writeFileSync(path.join(dir, 'wip.txt'), 'not ready to ship\n');
+    execFileSync('git', ['add', 'wip.txt'], { cwd: dir, stdio: 'ignore' });
+
+    const prepared = await prepareRelease({
+      rootDir: dir,
+      bump: 'patch',
+      allowDirty: true,
+      skipProof: true,
+    });
+    expect(prepared.ok).toBe(true);
+
+    const committedFiles = execFileSync(
+      'git',
+      ['show', '--name-only', '--pretty=format:', 'HEAD'],
+      { cwd: dir, encoding: 'utf8' },
+    )
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    expect(committedFiles).not.toContain('wip.txt');
+    expect(committedFiles).toContain('package.json');
+  });
+
+  it('does not crash commit when package.json is already at target version', async () => {
+    const dir = makeTempRepo();
+    writeFileSync(
+      path.join(dir, 'package.json'),
+      JSON.stringify({ name: 'already-at-version', version: '1.0.0' }, null, 2) + '\n',
+    );
+    writeFileSync(
+      path.join(dir, 'CHANGELOG.md'),
+      '# Changelog\n\n## [1.0.0] - 2026-12-08\n\n- Already documented.\n',
+    );
+    commitAll(dir, 'chore: init');
+
+    const prepared = await prepareRelease({
+      rootDir: dir,
+      version: '1.0.0',
+      skipProof: true,
+    });
+    expect(prepared.ok).toBe(true);
+    expect(prepared.updatedFiles).toEqual([]);
+    expect(prepared.tag).toBe('v1.0.0');
+  });
+
+  it('rejects invalid tagPrefix values that could inject git options', async () => {
+    const dir = makeTempRepo();
+    writeFileSync(
+      path.join(dir, 'package.json'),
+      JSON.stringify({ name: 'bad-prefix', version: '0.1.0' }, null, 2) + '\n',
+    );
+    writeFileSync(
+      path.join(dir, '.shipgate.json'),
+      JSON.stringify({ tagPrefix: '--force-' }),
+    );
+    commitAll(dir, 'chore: init');
+
+    const check = await checkRelease({ rootDir: dir });
+    expect(check.ok).toBe(false);
+    expect(check.errors.some((e) => e.includes('Invalid git tag name'))).toBe(true);
+  });
+
+  it('handles malformed or non-object .shipgate.json safely', () => {
+    const dir = makeTempRepo();
+    writeFileSync(path.join(dir, '.shipgate.json'), '{not-valid-json');
+    expect(loadShipgateConfig(dir)).toEqual({});
+
+    writeFileSync(path.join(dir, '.shipgate.json'), 'null');
+    expect(loadShipgateConfig(dir)).toEqual({});
+
+    writeFileSync(path.join(dir, '.shipgate.json'), '["array"]');
+    expect(loadShipgateConfig(dir)).toEqual({});
   });
 });

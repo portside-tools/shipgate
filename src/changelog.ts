@@ -160,7 +160,7 @@ export function mergeChangelog(
   sectionMarkdown: string,
   tag?: string,
 ): MergeChangelogResult {
-  const normalizedSection = sectionMarkdown.trim();
+  const normalizedSection = sectionMarkdown.trim().replace(/\r\n/g, '\n');
 
   if (!existingContent || !existingContent.trim()) {
     const content = `# Changelog\n\nAll notable changes to this project will be documented in this file.\n\n${normalizedSection}\n`;
@@ -171,19 +171,32 @@ export function mergeChangelog(
     return { content: existingContent, preserved: true };
   }
 
-  const firstEntryMatch = /^##\s+\[/m.exec(existingContent);
-  if (firstEntryMatch && firstEntryMatch.index !== undefined) {
-    const before = existingContent.slice(0, firstEntryMatch.index).replace(/\s*$/, '');
-    const after = existingContent.slice(firstEntryMatch.index).replace(/^\s*/, '');
+  const useCrlf = existingContent.includes('\r\n');
+  const normalizedExisting = existingContent.replace(/\r\n/g, '\n');
+
+  const headingRegex = /^##\s+\[([^\]]+)\][^\n]*/gm;
+  let match: RegExpExecArray | null;
+  let insertIndex: number | undefined;
+  while ((match = headingRegex.exec(normalizedExisting)) !== null) {
+    const label = match[1].trim();
+    if (!/^unreleased$/i.test(label)) {
+      insertIndex = match.index;
+      break;
+    }
+  }
+
+  let merged: string;
+  if (insertIndex !== undefined) {
+    const before = normalizedExisting.slice(0, insertIndex).replace(/\s*$/, '');
+    const after = normalizedExisting.slice(insertIndex).replace(/^\s*/, '');
     const prefix = before ? `${before}\n\n` : '';
-    return {
-      content: `${prefix}${normalizedSection}\n\n${after.trimEnd()}\n`,
-      preserved: false,
-    };
+    merged = `${prefix}${normalizedSection}\n\n${after.trimEnd()}\n`;
+  } else {
+    merged = `${normalizedExisting.trimEnd()}\n\n${normalizedSection}\n`;
   }
 
   return {
-    content: `${existingContent.trimEnd()}\n\n${normalizedSection}\n`,
+    content: useCrlf ? merged.replace(/\n/g, '\r\n') : merged,
     preserved: false,
   };
 }
