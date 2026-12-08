@@ -1,6 +1,6 @@
 {
   "name": "@saksia/shipgate",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "description": "Opinionated release-ready gate CLI, MCP server, and Skill for syncing versions, changelogs, and git tags.",
   "license": "MIT",
   "repository": {
