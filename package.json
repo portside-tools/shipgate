@@ -1,0 +1,46 @@
+{
+  "name": "@saksia/shipgate",
+  "version": "0.1.0",
+  "description": "Opinionated release-ready gate CLI, MCP server, and Skill for syncing versions, changelogs, and git tags.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/BinongoIsrael/shipgate.git"
+  },
+  "type": "module",
+  "main": "./dist/release.js",
+  "types": "./dist/release.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/release.d.ts",
+      "import": "./dist/release.js"
+    }
+  },
+  "bin": {
+    "shipgate": "./dist/index.js"
+  },
+  "files": [
+    "dist",
+    "skills",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc",
+    "dev": "tsc --watch",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "prepublishOnly": "npm run typecheck && npm run build && npm test"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}
