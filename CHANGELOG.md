@@ -2,6 +2,18 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.4.1] - 2026-12-12
+
+### Features
+
+- implement v0.4.1 milestone issues (#4-#10) (#12)
+- compact MCP responses, sync relay HANDOFF.md on prune, update SKILL.md (#3)
+- add PR release branch workflow, shipgate tag, comparison links, and CI matrix (#2)
+
+### Bug Fixes
+
+- apply 0.4.x fixes, backfill changelog, and use CHANGELOG.md in release workflow
+
 ## [0.4.0] - 2026-12-08
 
 ### Features
@@ -62,3 +74,5 @@ All notable changes to this project will be documented in this file.
 - **CLI, MCP Server & Agent Skill (`src/cli.ts`, `src/server.ts`, `src/index.ts`, `skills/shipgate/SKILL.md`)**:
   - Added `shipgate check`, `shipgate prepare` (including `--dry-run`, `--bump`, `--version`, `--notes`, `--skip-proof`, `--allow-dirty`, `--json`), and `shipgate mcp`.
   - Exposed `check_release` and `prepare_release` over the stdio MCP server, backed by the `test/shipgate.test.ts` Vitest suite and Anchor governance (`GLOSSARY.md`, `.anchor/invariants.md`, `docs/adr/0001-release-gate-and-version-sync.md`).
+
+[0.4.1]: https://github.com/portside-tools/shipgate/compare/v0.4.0...v0.4.1
