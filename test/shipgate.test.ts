@@ -1131,4 +1131,44 @@ describe('v0.4.x fixes, changelog extractor, and notes command', () => {
     }).trim();
     expect(currentBranch).toBe('release/v0.4.1');
   });
+
+  it('warns in checkRelease when package-lock.json is out of sync with package.json', async () => {
+    const dir = makeTempRepo();
+    writeFileSync(
+      path.join(dir, 'package.json'),
+      JSON.stringify(
+        {
+          name: 'lock-sync-app',
+          version: '0.1.0',
+          dependencies: { zod: '^4.0.0' },
+        },
+        null,
+        2,
+      ) + '\n',
+    );
+    writeFileSync(
+      path.join(dir, 'package-lock.json'),
+      JSON.stringify(
+        {
+          name: 'lock-sync-app',
+          version: '0.1.0',
+          lockfileVersion: 3,
+          requires: true,
+          packages: {
+            '': {
+              name: 'lock-sync-app',
+              version: '0.1.0',
+            },
+          },
+        },
+        null,
+        2,
+      ) + '\n',
+    );
+    commitAll(dir, 'chore: init');
+
+    const res = await checkRelease({ rootDir: dir });
+    expect(res.ok).toBe(true);
+    expect(res.warnings.some((w) => w.includes('package-lock.json is out of sync'))).toBe(true);
+  });
 });

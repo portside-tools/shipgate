@@ -506,6 +506,73 @@ function buildVersionPlan(
   };
 }
 
+function checkPackageLockDependencySyncFallback(rootDir: string): string | null {
+  try {
+    const pkg = JSON.parse(readFileSync(path.join(rootDir, 'package.json'), 'utf8')) as Record<
+      string,
+      unknown
+    >;
+    const lock = JSON.parse(readFileSync(path.join(rootDir, 'package-lock.json'), 'utf8')) as {
+      packages?: Record<string, Record<string, unknown>>;
+    };
+    const rootEntry = lock.packages?.[''];
+    if (!rootEntry || typeof rootEntry !== 'object') {
+      return null;
+    }
+    const sections = [
+      'dependencies',
+      'devDependencies',
+      'optionalDependencies',
+      'peerDependencies',
+    ] as const;
+    for (const section of sections) {
+      const pkgDeps = (pkg[section] as Record<string, string> | undefined) ?? {};
+      const lockDeps = (rootEntry[section] as Record<string, string> | undefined) ?? {};
+      const pkgKeys = Object.keys(pkgDeps).sort();
+      const lockKeys = Object.keys(lockDeps).sort();
+      if (pkgKeys.length !== lockKeys.length) {
+        return `package-lock.json is out of sync with package.json (${section} mismatch). Run "npm install" to update the lockfile.`;
+      }
+      for (let i = 0; i < pkgKeys.length; i += 1) {
+        const key = pkgKeys[i]!;
+        if (key !== lockKeys[i] || pkgDeps[key] !== lockDeps[key]) {
+          return `package-lock.json is out of sync with package.json (${section}.${key} mismatch). Run "npm install" to update the lockfile.`;
+        }
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function checkPackageLockSync(rootDir: string): string | null {
+  if (
+    !existsSync(path.join(rootDir, 'package.json')) ||
+    !existsSync(path.join(rootDir, 'package-lock.json'))
+  ) {
+    return null;
+  }
+
+  const res = spawnSync(IS_WIN ? 'npm.cmd' : 'npm', ['ci', '--dry-run', '--ignore-scripts'], {
+    cwd: rootDir,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+    shell: IS_WIN,
+    timeout: 30_000,
+  });
+
+  if (res.error) {
+    return checkPackageLockDependencySyncFallback(rootDir);
+  }
+
+  if (res.status !== 0) {
+    return 'package-lock.json is out of sync with package.json (npm ci --dry-run failed). Run "npm install" to update the lockfile.';
+  }
+
+  return null;
+}
+
 export async function checkRelease(options: CheckReleaseOptions): Promise<ReleaseCheckResult> {
   const rootDir = path.resolve(options.rootDir);
   const config = loadShipgateConfig(rootDir);
@@ -554,6 +621,11 @@ export async function checkRelease(options: CheckReleaseOptions): Promise<Releas
 
   for (const issue of drift) {
     warnings.push(`Drift (${issue.kind}): ${issue.message}`);
+  }
+
+  const lockSyncWarning = checkPackageLockSync(rootDir);
+  if (lockSyncWarning) {
+    warnings.push(lockSyncWarning);
   }
 
   const releaseWorkflowPath = path.join(rootDir, '.github', 'workflows', 'release.yml');
