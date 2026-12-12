@@ -144,6 +144,8 @@ export interface PrepareReleaseOptions {
   skipProof?: boolean;
   allowDirty?: boolean;
   pruneRelay?: boolean;
+  branch?: string | boolean;
+  noTag?: boolean;
 }
 
 export interface PrepareReleaseResult {
@@ -152,11 +154,32 @@ export interface PrepareReleaseResult {
   rootDir: string;
   version: string;
   tag: string;
+  tagCreated: boolean;
+  branch?: string | null;
   commitSha: string | null;
   updatedFiles: string[];
   plan: VersionPlan;
   proof: ProofGateResult;
   prunedRelayTasks?: number;
+  warnings: string[];
+  errors: string[];
+}
+
+export interface TagReleaseOptions {
+  rootDir: string;
+  dryRun?: boolean;
+  allowNonDefaultBranch?: boolean;
+}
+
+export interface TagReleaseResult {
+  ok: boolean;
+  dryRun: boolean;
+  rootDir: string;
+  version: string | null;
+  tag: string | null;
+  tagCreated: boolean;
+  branch: string | null;
+  commitSha: string | null;
   warnings: string[];
   errors: string[];
 }

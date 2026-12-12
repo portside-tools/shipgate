@@ -22,6 +22,15 @@ export interface ParsedPrepareArgs {
   skipProof: boolean;
   allowDirty: boolean;
   pruneRelay?: boolean;
+  branch?: string | boolean;
+  noTag: boolean;
+  json: boolean;
+}
+
+export interface ParsedTagArgs {
+  rootDir?: string;
+  dryRun: boolean;
+  allowNonDefaultBranch: boolean;
   json: boolean;
 }
 
@@ -99,6 +108,7 @@ export function parsePrepareArgs(args: string[]): ParsedPrepareArgs {
     dryRun: false,
     skipProof: false,
     allowDirty: false,
+    noTag: false,
     json: false,
   };
 
@@ -132,10 +142,46 @@ export function parsePrepareArgs(args: string[]): ParsedPrepareArgs {
       parsed.pruneRelay = true;
     } else if (arg === '--no-prune-relay') {
       parsed.pruneRelay = false;
+    } else if (arg === '--branch') {
+      const next = args[i + 1];
+      if (next && !next.startsWith('-')) {
+        parsed.branch = next;
+        i++;
+      } else {
+        parsed.branch = true;
+      }
+    } else if (arg === '--no-tag') {
+      parsed.noTag = true;
     } else if (arg === '--json') {
       parsed.json = true;
     } else {
       throw new Error(`Unknown flag for prepare: ${arg}`);
+    }
+  }
+
+  return parsed;
+}
+
+export function parseTagArgs(args: string[]): ParsedTagArgs {
+  const parsed: ParsedTagArgs = {
+    dryRun: false,
+    allowNonDefaultBranch: false,
+    json: false,
+  };
+
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === '--dir' || arg === '--root') {
+      parsed.rootDir = takeValue(args, i, arg);
+      i++;
+    } else if (arg === '--dry-run') {
+      parsed.dryRun = true;
+    } else if (arg === '--allow-non-default-branch') {
+      parsed.allowNonDefaultBranch = true;
+    } else if (arg === '--json') {
+      parsed.json = true;
+    } else {
+      throw new Error(`Unknown flag for tag: ${arg}`);
     }
   }
 

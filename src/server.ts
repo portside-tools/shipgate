@@ -7,8 +7,10 @@ import {
   checkRelease,
   formatCheckMarkdown,
   formatPrepareMarkdown,
+  formatTagMarkdown,
   getReleaseNotes,
   prepareRelease,
+  tagRelease,
 } from './release.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -159,9 +161,31 @@ export function createShipgateServer(defaultRoot = process.cwd()): McpServer {
           .boolean()
           .default(true)
           .describe('Prune completed ("done") tasks from .relay/state.json before committing (default: true).'),
+        branch: z
+          .union([z.string(), z.boolean()])
+          .optional()
+          .describe(
+            'Create and switch to a release branch before committing (true defaults to "release/v<version>"). Implies noTag: true.',
+          ),
+        noTag: z
+          .boolean()
+          .default(false)
+          .describe('Skip creating an annotated git tag (useful for PR-based release workflows).'),
       },
     },
-    async ({ rootDir, bump, version, preid, notes, dryRun, skipProof, allowDirty, pruneRelay }) => {
+    async ({
+      rootDir,
+      bump,
+      version,
+      preid,
+      notes,
+      dryRun,
+      skipProof,
+      allowDirty,
+      pruneRelay,
+      branch,
+      noTag,
+    }) => {
       try {
         const root = rootDir ?? defaultRoot;
         assertRootExists(root);
@@ -175,6 +199,8 @@ export function createShipgateServer(defaultRoot = process.cwd()): McpServer {
           skipProof,
           allowDirty,
           pruneRelay,
+          branch,
+          noTag,
         });
         const markdown = formatPrepareMarkdown(result);
         return {
@@ -226,6 +252,51 @@ export function createShipgateServer(defaultRoot = process.cwd()): McpServer {
             {
               type: 'text',
               text: JSON.stringify(result, null, 2),
+            },
+          ],
+        };
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'tag_release',
+    {
+      title: 'Create Annotated Release Tag on Default Branch',
+      description:
+        'Verify clean git state on main/master with no version drift between manifests and CHANGELOG.md, and create a local annotated git tag (never pushes). Supports dryRun: true preview.',
+      inputSchema: {
+        rootDir: z
+          .string()
+          .optional()
+          .describe('Repository root directory (defaults to current working directory).'),
+        dryRun: z
+          .boolean()
+          .default(false)
+          .describe('Preview tag creation and run guardrails without creating a git tag.'),
+        allowNonDefaultBranch: z
+          .boolean()
+          .default(false)
+          .describe('Allow creating the release tag when not on main or master.'),
+      },
+    },
+    async ({ rootDir, dryRun, allowNonDefaultBranch }) => {
+      try {
+        const root = rootDir ?? defaultRoot;
+        assertRootExists(root);
+        const result = await tagRelease({
+          rootDir: root,
+          dryRun,
+          allowNonDefaultBranch,
+        });
+        const markdown = formatTagMarkdown(result);
+        return {
+          content: [
+            {
+              type: 'text',
+              text: JSON.stringify({ ...result, markdown }, null, 2),
             },
           ],
         };

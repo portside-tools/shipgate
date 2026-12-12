@@ -38,10 +38,12 @@ Preparing releases across TypeScript packages and Expo apps breaks in predictabl
   - If `CHANGELOG.md` already has a newer version header ahead of `package.json`/`app.json` (e.g. `0.4.8` ahead of `0.4.7`), proposes syncing to that version (`changelog-sync`) and preserves the existing section.
   - Otherwise infers bump from conventional commits since the last tag (`!:` or `BREAKING CHANGE:` -> `major`, `feat` -> `minor`, `fix`/`perf` -> `patch`), always overridable with `--bump`, `--version`, or prerelease `--preid <alpha|beta|rc>` (e.g. `0.4.7` -> `0.5.0-rc.0` -> `0.5.0-rc.1`).
   - Generates grouped Markdown (`Breaking Changes`, `Features`, `Bug Fixes`, `Performance Optimizations`) or accepts custom `--notes` / `--notes-file <path>`, inserting cleanly before the first `## [` entry.
+  - Infers GitHub repository URLs from `git remote get-url origin` (or `package.json` `repository`) and appends/updates Keep a Changelog comparison footer links (`[X.Y.Z]: https://github.com/org/repo/compare/<prevTag>...<newTag>`).
   - For Expo `app.json`, bumps `expo.version` and monotonically increments existing `expo.android.versionCode` (+1) and `expo.ios.buildNumber` (+1 as string).
 - **Hard Pre-Release Gate & Local-Only Guardrails**:
   - Invokes `@saksia/proof` (`proof collect`) by default (checks `node_modules/.bin/proof`, sibling `../proof/dist/index.js`, or `PATH`; degrades gracefully to `skipped` if unavailable; `--skip-proof` / `skipProof: true` override).
-  - Requires a clean working tree by default (`--allow-dirty` override), warns (never blocks) if not on `main`/`master`, commits bumped files + `CHANGELOG.md`, creates an annotated git tag, and **never pushes**.
+  - Requires a clean working tree by default (`--allow-dirty` override), warns (never blocks) if not on `main`/`master`, commits bumped files + `CHANGELOG.md`, creates an annotated git tag (unless `--no-tag` or `--branch` is set), and **never pushes**.
+  - Supports PR-based release workflows: `shipgate prepare --branch [name]` creates a release branch (default `release/v<nextVersion>`) without tagging, and `shipgate tag` (or `tag_release` MCP tool) cuts the annotated tag on `main`/`master` after the PR merges.
   - Best-effort `.relay/state.json` cleanup: before cutting a local release commit, `prepareRelease` automatically prunes completed (`done`) tasks from `.relay/state.json` (and stages it if tracked) while keeping `open`/`in_progress`/`blocked` tasks intact (opt out with `--no-prune-relay` / `pruneRelay: false`).
 - **Changelog Release Notes Extraction & Workflow Convention**:
   - `shipgate notes` (and `get_release_notes` MCP tool) extracts the Markdown body for a version or tag from `CHANGELOG.md` so CI workflows can pass `--notes-file` to `gh release create` instead of relying solely on `--generate-notes`.
@@ -54,7 +56,8 @@ Preparing releases across TypeScript packages and Expo apps breaks in predictabl
 | Tool | When to Call | What It Returns |
 |---|---|---|
 | `check_release` | **Before bumping** (read-only; optional `withProof`) | Detected **Version Targets**, **Tag Scheme**, **Version Drift**, conventional commits, proposed **Release Plan**, and Markdown summary |
-| `prepare_release` | **To preview or cut a local release** (`dryRun: true` for preview) | **Pre-Release Gate** outcome, updated files, release commit SHA, annotated git tag, and Markdown summary (never pushes) |
+| `prepare_release` | **To preview or cut a local release** (`dryRun: true` for preview, `branch` / `noTag` for PR workflows) | **Pre-Release Gate** outcome, updated files, release commit SHA, branch, annotated git tag status, and Markdown summary (never pushes) |
+| `tag_release` | **After a release PR merges to `main`/`master`** | Verifies clean tree, default branch, and zero version drift, then creates the local annotated git tag (never pushes) |
 | `get_release_notes` | **When publishing or inspecting notes** | Extracted `CHANGELOG.md` body for a given `version` or `tag` (defaults to `package.json` version) |
 
 ---
@@ -69,7 +72,12 @@ shipgate check [--dir <path>] [--with-proof] [--bump patch|minor|major] [--versi
 shipgate prepare --dry-run [--dir <path>] [--bump patch|minor|major] [--version <v>] [--preid <alpha|beta|rc>] [--notes <md>] [--notes-file <path>]
 
 # Run proof gate, bump versions & changelog, commit, and create annotated tag locally
-shipgate prepare [--dir <path>] [--bump patch|minor|major] [--version <v>] [--preid <alpha|beta|rc>] [--notes <md>] [--notes-file <path>] [--skip-proof] [--allow-dirty] [--prune-relay|--no-prune-relay] [--json]
+shipgate prepare [--dir <path>] [--bump patch|minor|major] [--version <v>] [--preid <alpha|beta|rc>] [--notes <md>] [--notes-file <path>] [--skip-proof] [--allow-dirty] [--prune-relay|--no-prune-relay] [--branch [name]] [--no-tag] [--json]
+
+# PR-based release workflow: prepare on a release branch (skips tag), then tag main after merge
+shipgate prepare --branch
+# ...push branch, open PR, merge to main...
+shipgate tag [--dir <path>] [--dry-run] [--allow-non-default-branch] [--json]
 
 # Extract release notes for a version or tag from CHANGELOG.md
 shipgate notes [--dir <path>] [--version <v>] [--tag <tag>] [--out <file>] [--json]

@@ -9,14 +9,16 @@ import {
   extractLatestChangelogVersion,
   inferBumpFromCommits,
   mergeChangelog,
+  normalizeGitHubRepoUrl,
   parseConventionalCommit,
 } from '../src/changelog.js';
-import { parseCheckArgs, parseNotesArgs, parsePrepareArgs } from '../src/cli.js';
+import { parseCheckArgs, parseNotesArgs, parsePrepareArgs, parseTagArgs } from '../src/cli.js';
 import {
   checkRelease,
   formatPrepareMarkdown,
   getReleaseNotes,
   prepareRelease,
+  tagRelease,
 } from '../src/release.js';
 import {
   bumpSemver,
@@ -788,5 +790,177 @@ describe('v0.4.x fixes, changelog extractor, and notes command', () => {
       encoding: 'utf8',
     }).trim();
     expect(status).toBe('');
+  });
+
+  it('parses --branch, --no-tag, and shipgate tag CLI args', () => {
+    expect(parsePrepareArgs(['--branch']).branch).toBe(true);
+    expect(parsePrepareArgs(['--branch', '--json'])).toMatchObject({
+      branch: true,
+      json: true,
+    });
+    expect(parsePrepareArgs(['--branch', 'release/custom', '--no-tag'])).toMatchObject({
+      branch: 'release/custom',
+      noTag: true,
+    });
+    expect(parseTagArgs(['--dir', './app', '--dry-run', '--json'])).toEqual({
+      rootDir: './app',
+      dryRun: true,
+      allowNonDefaultBranch: false,
+      json: true,
+    });
+  });
+
+  it('supports prepareRelease with --no-tag and --branch + tagRelease workflow', async () => {
+    const dir = makeTempRepo();
+    writeFileSync(
+      path.join(dir, 'package.json'),
+      JSON.stringify({ name: 'pr-workflow-app', version: '0.1.0' }, null, 2) + '\n',
+    );
+    commitAll(dir, 'chore: init');
+    execFileSync('git', ['tag', '-a', 'v0.1.0', '-m', 'Release v0.1.0'], { cwd: dir });
+
+    // 1. --no-tag commits on current branch without creating a tag
+    const noTagRes = await prepareRelease({
+      rootDir: dir,
+      bump: 'patch',
+      noTag: true,
+      skipProof: true,
+    });
+    expect(noTagRes.ok).toBe(true);
+    expect(noTagRes.version).toBe('0.1.1');
+    expect(noTagRes.tagCreated).toBe(false);
+    expect(noTagRes.commitSha).toBeTruthy();
+
+    const tagsAfterNoTag = execFileSync('git', ['tag', '--list'], {
+      cwd: dir,
+      encoding: 'utf8',
+    }).split(/\r?\n/);
+    expect(tagsAfterNoTag).not.toContain('v0.1.1');
+
+    // Tag it via tagRelease
+    const taggedFirst = await tagRelease({ rootDir: dir });
+    expect(taggedFirst.ok).toBe(true);
+    expect(taggedFirst.tag).toBe('v0.1.1');
+    expect(taggedFirst.tagCreated).toBe(true);
+
+    // 2. --branch creates release/v0.2.0, implies noTag, and leaves main untouched
+    const mainShaBefore = execFileSync('git', ['rev-parse', 'HEAD'], {
+      cwd: dir,
+      encoding: 'utf8',
+    }).trim();
+
+    const branchRes = await prepareRelease({
+      rootDir: dir,
+      bump: 'minor',
+      branch: true,
+      skipProof: true,
+    });
+    expect(branchRes.ok).toBe(true);
+    expect(branchRes.version).toBe('0.2.0');
+    expect(branchRes.branch).toBe('release/v0.2.0');
+    expect(branchRes.tagCreated).toBe(false);
+    expect(formatPrepareMarkdown(branchRes)).toContain('shipgate tag');
+
+    const currentBranch = execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], {
+      cwd: dir,
+      encoding: 'utf8',
+    }).trim();
+    expect(currentBranch).toBe('release/v0.2.0');
+
+    const mainShaAfter = execFileSync('git', ['rev-parse', 'main'], {
+      cwd: dir,
+      encoding: 'utf8',
+    }).trim();
+    expect(mainShaAfter).toBe(mainShaBefore);
+
+    // tagRelease blocks on non-default branch
+    const blockedOnBranch = await tagRelease({ rootDir: dir });
+    expect(blockedOnBranch.ok).toBe(false);
+    expect(blockedOnBranch.errors.some((e) => e.includes('not main or master'))).toBe(true);
+
+    // Simulate PR merge into main
+    execFileSync('git', ['checkout', 'main'], { cwd: dir, stdio: 'ignore' });
+    execFileSync('git', ['merge', '--no-ff', 'release/v0.2.0', '-m', 'Merge release PR'], {
+      cwd: dir,
+      stdio: 'ignore',
+    });
+
+    // Dry-run tagRelease
+    const dryTag = await tagRelease({ rootDir: dir, dryRun: true });
+    expect(dryTag.ok).toBe(true);
+    expect(dryTag.dryRun).toBe(true);
+    expect(dryTag.tagCreated).toBe(false);
+
+    // Real tagRelease
+    const taggedSecond = await tagRelease({ rootDir: dir });
+    expect(taggedSecond.ok).toBe(true);
+    expect(taggedSecond.tag).toBe('v0.2.0');
+    expect(taggedSecond.tagCreated).toBe(true);
+
+    // Duplicate tag is blocked
+    const dupTag = await tagRelease({ rootDir: dir });
+    expect(dupTag.ok).toBe(false);
+    expect(dupTag.errors.some((e) => e.includes('already exists'))).toBe(true);
+  });
+
+  it('normalizes GitHub URLs and generates Keep a Changelog comparison footer links', async () => {
+    expect(normalizeGitHubRepoUrl('git@github.com:portside-tools/shipgate.git')).toBe(
+      'https://github.com/portside-tools/shipgate',
+    );
+    expect(normalizeGitHubRepoUrl('https://github.com/portside-tools/shipgate.git')).toBe(
+      'https://github.com/portside-tools/shipgate',
+    );
+    expect(normalizeGitHubRepoUrl('git+https://github.com/portside-tools/shipgate.git')).toBe(
+      'https://github.com/portside-tools/shipgate',
+    );
+    expect(normalizeGitHubRepoUrl('https://gitlab.com/org/repo.git')).toBeNull();
+
+    const existing = [
+      '# Changelog',
+      '',
+      '## [Unreleased]',
+      '',
+      '## [0.1.0] - 2026-11-01',
+      '',
+      '- Initial release.',
+      '',
+      '[Unreleased]: https://github.com/org/repo/compare/v0.1.0...HEAD',
+      '[0.1.0]: https://github.com/org/repo/releases/tag/v0.1.0',
+      '',
+    ].join('\n');
+
+    const section = buildChangelogSection('0.2.0', [parseConventionalCommit('1', 'feat: add tags')], {
+      date: '2026-12-12',
+    });
+    const merged = mergeChangelog(existing, '0.2.0', section, 'v0.2.0', {
+      repoUrl: 'git@github.com:org/repo.git',
+      prevTag: 'v0.1.0',
+      newTag: 'v0.2.0',
+    });
+    expect(merged.content).toContain('[Unreleased]: https://github.com/org/repo/compare/v0.2.0...HEAD');
+    expect(merged.content).toContain('[0.2.0]: https://github.com/org/repo/compare/v0.1.0...v0.2.0');
+    expect(merged.content).toContain('[0.1.0]: https://github.com/org/repo/releases/tag/v0.1.0');
+
+    // End-to-end prepareRelease infers GitHub remote URL
+    const dir = makeTempRepo();
+    writeFileSync(
+      path.join(dir, 'package.json'),
+      JSON.stringify({ name: 'compare-app', version: '0.1.0' }, null, 2) + '\n',
+    );
+    execFileSync('git', ['remote', 'add', 'origin', 'git@github.com:acme/compare-app.git'], {
+      cwd: dir,
+      stdio: 'ignore',
+    });
+    commitAll(dir, 'chore: init');
+    execFileSync('git', ['tag', '-a', 'v0.1.0', '-m', 'v0.1.0'], { cwd: dir });
+
+    const prepared = await prepareRelease({
+      rootDir: dir,
+      bump: 'patch',
+      skipProof: true,
+    });
+    expect(prepared.ok).toBe(true);
+    const changelog = readFileSync(path.join(dir, 'CHANGELOG.md'), 'utf8');
+    expect(changelog).toContain('[0.1.1]: https://github.com/acme/compare-app/compare/v0.1.0...v0.1.1');
   });
 });
