@@ -5,9 +5,9 @@ description: Audit version drift, enforce pre-release @saksia/proof verification
 
 # shipgate Workflow (CLI-First)
 
-Run `shipgate` via its CLI to avoid always-on MCP overhead for infrequent release tasks (invoke via `node <workspace>/shipgate/dist/index.js` for local clones or `npx -y @saksia/shipgate` — on Windows PowerShell 5.1, prefer `node <path>/dist/index.js` or `npx.cmd` to avoid `.ps1` execution-policy errors).
+Run `shipgate` via its CLI to avoid always-on MCP overhead for infrequent release tasks (`node <workspace>/shipgate/dist/index.js` or `npx -y @saksia/shipgate`; on Windows PowerShell 5.1 prefer `node` or `npx.cmd`).
 
-*(If the `shipgate` MCP server is explicitly enabled in this session via `--profile full`, you may call `check_release` / `prepare_release` instead.)*
+*(If the `shipgate` MCP server is enabled via `--profile full`, you may call `check_release`, `prepare_release`, `tag_release`, or `get_release_notes` instead.)*
 
 ## 1. Audit Release Readiness
 
@@ -15,16 +15,24 @@ Run `shipgate` via its CLI to avoid always-on MCP overhead for infrequent releas
   ```bash
   shipgate check --dir <repo> --json
   ```
-- Inspect **Version Targets** (`package.json`, `package-lock.json`, Expo `app.json` + `versionCode`/`buildNumber`, `CHANGELOG.md`), **Version Drift**, and the proposed **Release Plan** (supports `--preid alpha|beta|rc` and `--with-proof`).
+- Inspect version targets (`package.json`, `package-lock.json`, Expo `app.json`, `CHANGELOG.md`), version drift, and the proposed release plan (supports `--preid alpha|beta|rc` and `--with-proof`).
 
-## 2. Preview, Then Prepare Release
+## 2. Preview, Prepare & Tag Release
 
 - Preview without writing files or git state:
   ```bash
   shipgate prepare --dir <repo> --dry-run
   ```
-- Prepare the local release (enforces `@saksia/proof`, bumps targets atomically with rollback safety, smart-merges `CHANGELOG.md`, commits, and creates an annotated git tag):
+- Prepare the local release (enforces `@saksia/proof`, syncs targets atomically, smart-merges `CHANGELOG.md`, prunes done `.relay/` tasks, commits, and tags unless `--no-tag` / `--branch` is set):
   ```bash
-  shipgate prepare --dir <repo> [--bump patch|minor|major] [--version <v>] [--preid rc] [--notes-file <path>]
+  shipgate prepare --dir <repo> [--bump patch|minor|major] [--version <v>] [--preid rc] [--notes-file <path>] [--branch [name]] [--no-tag]
+  ```
+- For PR-based workflows (`--branch`), merge the release PR then tag the default branch:
+  ```bash
+  shipgate tag --dir <repo> [--dry-run]
+  ```
+- Extract release notes from `CHANGELOG.md` (plain Markdown by default):
+  ```bash
+  shipgate notes --dir <repo> [--version <v> | --tag <t>]
   ```
 - `shipgate` **never pushes** to remotes — leave remote publishing to the developer.

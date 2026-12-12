@@ -598,13 +598,151 @@ export async function checkRelease(options: CheckReleaseOptions): Promise<Releas
   };
 }
 
+interface RelayTaskLike {
+  id?: unknown;
+  status?: unknown;
+  title?: unknown;
+  ref?: unknown;
+  note?: unknown;
+}
+
+interface RelayHistoryLike {
+  savedAt?: unknown;
+  branch?: unknown;
+  headCommit?: unknown;
+  summary?: unknown;
+  nextStepsCount?: unknown;
+}
+
+interface RelayStateLike {
+  updatedAt?: unknown;
+  current?: {
+    branch?: unknown;
+    headCommit?: unknown;
+    summary?: unknown;
+    nextSteps?: unknown;
+    blockers?: unknown;
+    decisions?: unknown;
+  } | null;
+  tasks?: unknown;
+  history?: unknown;
+}
+
+function relaySingleLine(value: string): string {
+  return value.replace(/\r?\n+/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function relayEscapeCell(value: string): string {
+  return relaySingleLine(value).replace(/\|/g, '\\|');
+}
+
+function relayShortHash(hash: unknown): string {
+  return typeof hash === 'string' && hash.length > 0 ? hash.slice(0, 7) : 'none';
+}
+
+function renderRelayHandoffMarkdown(state: RelayStateLike): string {
+  const lines: string[] = ['# Relay Handoff', ''];
+  const current = state.current && typeof state.current === 'object' ? state.current : null;
+  const updatedAt = typeof state.updatedAt === 'string' ? state.updatedAt : new Date().toISOString();
+
+  const meta: string[] = [`**Updated:** ${updatedAt}`];
+  if (typeof current?.branch === 'string' && current.branch.length > 0) {
+    meta.push(`**Branch:** \`${current.branch}\``);
+  }
+  if (typeof current?.headCommit === 'string' && current.headCommit.length > 0) {
+    meta.push(`**Commit:** \`${relayShortHash(current.headCommit)}\``);
+  }
+  lines.push(meta.join(' · '));
+
+  lines.push('');
+  lines.push('## Summary');
+  lines.push(
+    typeof current?.summary === 'string' && current.summary.length > 0
+      ? current.summary
+      : '_No session summary saved yet._',
+  );
+
+  if (Array.isArray(current?.nextSteps) && current.nextSteps.length > 0) {
+    lines.push('');
+    lines.push('## Next Steps');
+    for (const step of current.nextSteps) {
+      if (typeof step === 'string') {
+        lines.push(`- [ ] ${relaySingleLine(step)}`);
+      }
+    }
+  }
+
+  if (Array.isArray(current?.blockers) && current.blockers.length > 0) {
+    lines.push('');
+    lines.push('## Blockers');
+    for (const blocker of current.blockers) {
+      if (typeof blocker === 'string') {
+        lines.push(`- ${relaySingleLine(blocker)}`);
+      }
+    }
+  }
+
+  if (Array.isArray(current?.decisions) && current.decisions.length > 0) {
+    lines.push('');
+    lines.push('## Decisions');
+    for (const decision of current.decisions) {
+      if (typeof decision === 'string') {
+        lines.push(`- ${relaySingleLine(decision)}`);
+      }
+    }
+  }
+
+  const tasks = Array.isArray(state.tasks) ? (state.tasks as RelayTaskLike[]) : [];
+  if (tasks.length > 0) {
+    lines.push('');
+    lines.push('## Tasks');
+    lines.push('| ID | Status | Title | Ref | Note |');
+    lines.push('| --- | --- | --- | --- | --- |');
+    for (const task of tasks) {
+      const id = typeof task.id === 'string' ? relayEscapeCell(task.id) : '';
+      const status = typeof task.status === 'string' ? task.status : '';
+      const title = typeof task.title === 'string' ? relayEscapeCell(task.title) : '';
+      const ref = typeof task.ref === 'string' && task.ref.length > 0 ? relayEscapeCell(task.ref) : '';
+      const note = typeof task.note === 'string' && task.note.length > 0 ? relayEscapeCell(task.note) : '';
+      lines.push(`| ${id} | \`${status}\` | ${title} | ${ref} | ${note} |`);
+    }
+  }
+
+  const history = Array.isArray(state.history) ? (state.history as RelayHistoryLike[]) : [];
+  if (history.length > 0) {
+    lines.push('');
+    lines.push(`## Recent History (${history.length})`);
+    for (const entry of history) {
+      const refBits = [
+        typeof entry.branch === 'string' && entry.branch.length > 0 ? `\`${entry.branch}\`` : null,
+        typeof entry.headCommit === 'string' && entry.headCommit.length > 0
+          ? `\`${relayShortHash(entry.headCommit)}\``
+          : null,
+      ]
+        .filter(Boolean)
+        .join(' ');
+      const savedAt = typeof entry.savedAt === 'string' ? entry.savedAt : '';
+      const prefix = refBits ? `${savedAt} (${refBits})` : savedAt;
+      const summary = typeof entry.summary === 'string' ? relaySingleLine(entry.summary) : '';
+      const nextCount = typeof entry.nextStepsCount === 'number' ? entry.nextStepsCount : 0;
+      lines.push(`- **${prefix}:** ${summary} _(${nextCount} next step(s))_`);
+    }
+  }
+
+  return `${lines.join('\n')}\n`;
+}
+
 /**
  * Best-effort cleanup of completed (`status === 'done'`) tasks in `.relay/state.json`.
+ * Also re-renders `.relay/HANDOFF.md` when it exists so it stays in sync.
  * Never throws or fails a release; returns the number of pruned tasks.
  */
 export function pruneRelayDoneTasks(rootDir: string): number {
-  const statePath = path.join(path.resolve(rootDir), '.relay', 'state.json');
+  const relayDir = path.join(path.resolve(rootDir), '.relay');
+  const statePath = path.join(relayDir, 'state.json');
+  const handoffPath = path.join(relayDir, 'HANDOFF.md');
   let tmpPath: string | null = null;
+  let handoffTmpPath: string | null = null;
   try {
     if (!existsSync(statePath)) return 0;
     const raw = readFileSync(statePath, 'utf8');
@@ -635,17 +773,28 @@ export function pruneRelayDoneTasks(rootDir: string): number {
       tasks: remaining,
     };
 
-    tmpPath = `${statePath}.${process.pid}.${Date.now()}.tmp`;
+    const stamp = `${process.pid}.${Date.now()}`;
+    tmpPath = `${statePath}.${stamp}.tmp`;
     writeFileSync(tmpPath, `${JSON.stringify(updated, null, 2)}\n`, 'utf8');
     renameSync(tmpPath, statePath);
     tmpPath = null;
+
+    if (existsSync(handoffPath)) {
+      handoffTmpPath = `${handoffPath}.${stamp}.tmp`;
+      writeFileSync(handoffTmpPath, renderRelayHandoffMarkdown(updated), 'utf8');
+      renameSync(handoffTmpPath, handoffPath);
+      handoffTmpPath = null;
+    }
+
     return removedCount;
   } catch {
-    if (tmpPath) {
-      try {
-        rmSync(tmpPath, { force: true });
-      } catch {
-        // Ignore cleanup failure
+    for (const leftover of [tmpPath, handoffTmpPath]) {
+      if (leftover) {
+        try {
+          rmSync(leftover, { force: true });
+        } catch {
+          // Ignore cleanup failure
+        }
       }
     }
     return 0;
@@ -754,6 +903,7 @@ export async function prepareRelease(
     'app.json',
     'CHANGELOG.md',
     '.relay/state.json',
+    '.relay/HANDOFF.md',
   ];
   const snapshots = new Map<string, string | null>();
   for (const rel of candidateFiles) {
@@ -864,9 +1014,11 @@ export async function prepareRelease(
     if (options.pruneRelay !== false) {
       prunedRelayTasks = pruneRelayDoneTasks(rootDir);
       if (prunedRelayTasks > 0) {
-        const isTracked = runGit(rootDir, ['ls-files', '--error-unmatch', '.relay/state.json']).ok;
-        if (isTracked) {
+        if (runGit(rootDir, ['ls-files', '--error-unmatch', '.relay/state.json']).ok) {
           updatedFiles.push('.relay/state.json');
+        }
+        if (runGit(rootDir, ['ls-files', '--error-unmatch', '.relay/HANDOFF.md']).ok) {
+          updatedFiles.push('.relay/HANDOFF.md');
         }
       }
     }

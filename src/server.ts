@@ -5,9 +5,6 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import {
   checkRelease,
-  formatCheckMarkdown,
-  formatPrepareMarkdown,
-  formatTagMarkdown,
   getReleaseNotes,
   prepareRelease,
   tagRelease,
@@ -102,12 +99,11 @@ export function createShipgateServer(defaultRoot = process.cwd()): McpServer {
           withProof,
           skipProof,
         });
-        const markdown = formatCheckMarkdown(result);
         return {
           content: [
             {
               type: 'text',
-              text: JSON.stringify({ ...result, markdown }, null, 2),
+              text: JSON.stringify(result),
             },
           ],
         };
@@ -202,12 +198,11 @@ export function createShipgateServer(defaultRoot = process.cwd()): McpServer {
           branch,
           noTag,
         });
-        const markdown = formatPrepareMarkdown(result);
         return {
           content: [
             {
               type: 'text',
-              text: JSON.stringify({ ...result, markdown }, null, 2),
+              text: JSON.stringify(result),
             },
           ],
         };
@@ -251,7 +246,7 @@ export function createShipgateServer(defaultRoot = process.cwd()): McpServer {
           content: [
             {
               type: 'text',
-              text: JSON.stringify(result, null, 2),
+              text: result.found && result.notes !== null ? result.notes : JSON.stringify(result),
             },
           ],
         };
@@ -291,12 +286,11 @@ export function createShipgateServer(defaultRoot = process.cwd()): McpServer {
           dryRun,
           allowNonDefaultBranch,
         });
-        const markdown = formatTagMarkdown(result);
         return {
           content: [
             {
               type: 'text',
-              text: JSON.stringify({ ...result, markdown }, null, 2),
+              text: JSON.stringify(result),
             },
           ],
         };

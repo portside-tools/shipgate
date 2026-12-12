@@ -13,13 +13,17 @@ import {
   parseConventionalCommit,
 } from '../src/changelog.js';
 import { parseCheckArgs, parseNotesArgs, parsePrepareArgs, parseTagArgs } from '../src/cli.js';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import {
   checkRelease,
   formatPrepareMarkdown,
   getReleaseNotes,
   prepareRelease,
+  pruneRelayDoneTasks,
   tagRelease,
 } from '../src/release.js';
+import { createShipgateServer } from '../src/server.js';
 import {
   bumpSemver,
   compareSemver,
@@ -962,5 +966,123 @@ describe('v0.4.x fixes, changelog extractor, and notes command', () => {
     expect(prepared.ok).toBe(true);
     const changelog = readFileSync(path.join(dir, 'CHANGELOG.md'), 'utf8');
     expect(changelog).toContain('[0.1.1]: https://github.com/acme/compare-app/compare/v0.1.0...v0.1.1');
+  });
+
+  it('re-renders .relay/HANDOFF.md when pruneRelayDoneTasks prunes done tasks', async () => {
+    const dir = makeTempRepo();
+    writeFileSync(
+      path.join(dir, 'package.json'),
+      JSON.stringify({ name: 'relay-sync-app', version: '0.1.0' }, null, 2) + '\n',
+    );
+    mkdirSync(path.join(dir, '.relay'), { recursive: true });
+    writeFileSync(
+      path.join(dir, '.relay', 'state.json'),
+      JSON.stringify(
+        {
+          version: 1,
+          updatedAt: '2026-12-01T00:00:00.000Z',
+          current: {
+            branch: 'main',
+            headCommit: 'abcdef1234567',
+            summary: 'Ready for release',
+            nextSteps: ['Cut v0.1.1'],
+            blockers: [],
+            decisions: [],
+          },
+          tasks: [
+            { id: 'R-01', status: 'done', title: 'Finished task' },
+            { id: 'R-02', status: 'todo', title: 'Remaining task' },
+          ],
+          history: [],
+        },
+        null,
+        2,
+      ) + '\n',
+    );
+    writeFileSync(
+      path.join(dir, '.relay', 'HANDOFF.md'),
+      '# Relay Handoff\n\n| R-01 | `done` | Finished task | | |\n| R-02 | `todo` | Remaining task | | |\n',
+    );
+    commitAll(dir, 'chore: init');
+
+    const pruned = pruneRelayDoneTasks(dir);
+    expect(pruned).toBe(1);
+
+    const handoff = readFileSync(path.join(dir, '.relay', 'HANDOFF.md'), 'utf8');
+    expect(handoff).not.toContain('Finished task');
+    expect(handoff).toContain('Remaining task');
+    expect(handoff).toContain('Ready for release');
+
+    // Reset and verify prepareRelease stages/commits both .relay/state.json and .relay/HANDOFF.md
+    writeFileSync(
+      path.join(dir, '.relay', 'state.json'),
+      JSON.stringify(
+        {
+          version: 1,
+          updatedAt: '2026-12-01T00:00:00.000Z',
+          current: { branch: 'main', summary: 'Release prep', nextSteps: [], blockers: [], decisions: [] },
+          tasks: [{ id: 'R-03', status: 'done', title: 'Stale done task' }],
+          history: [],
+        },
+        null,
+        2,
+      ) + '\n',
+    );
+    writeFileSync(
+      path.join(dir, '.relay', 'HANDOFF.md'),
+      '# Relay Handoff\n\n| R-03 | `done` | Stale done task | | |\n',
+    );
+    commitAll(dir, 'chore: add done task');
+
+    const prepared = await prepareRelease({ rootDir: dir, bump: 'patch', skipProof: true });
+    expect(prepared.ok).toBe(true);
+    expect(prepared.updatedFiles).toContain('.relay/state.json');
+    expect(prepared.updatedFiles).toContain('.relay/HANDOFF.md');
+    expect(readFileSync(path.join(dir, '.relay', 'HANDOFF.md'), 'utf8')).not.toContain('Stale done task');
+    const status = execFileSync('git', ['status', '--porcelain'], { cwd: dir, encoding: 'utf8' }).trim();
+    expect(status).toBe('');
+  });
+
+  it('returns compact JSON without markdown for MCP tools and plain Markdown for get_release_notes', async () => {
+    const dir = makeTempRepo();
+    writeFileSync(
+      path.join(dir, 'package.json'),
+      JSON.stringify({ name: 'mcp-compact', version: '0.1.0' }, null, 2) + '\n',
+    );
+    writeFileSync(
+      path.join(dir, 'CHANGELOG.md'),
+      '# Changelog\n\n## [0.1.0] - 2026-12-01\n\n- Initial release.\n',
+    );
+    commitAll(dir, 'chore: init');
+
+    const server = createShipgateServer(dir);
+    const client = new Client({ name: 'test-client', version: '0.1.0' });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+
+    try {
+      const checkRes = await client.callTool({ name: 'check_release', arguments: { rootDir: dir } });
+      const checkText = (checkRes.content as Array<{ type: string; text: string }>)[0]!.text;
+      expect(checkText).not.toContain('\n');
+      const checkJson = JSON.parse(checkText) as Record<string, unknown>;
+      expect(checkJson.markdown).toBeUndefined();
+
+      const notesRes = await client.callTool({
+        name: 'get_release_notes',
+        arguments: { rootDir: dir, version: '0.1.0' },
+      });
+      const notesText = (notesRes.content as Array<{ type: string; text: string }>)[0]!.text;
+      expect(notesText).toBe('- Initial release.');
+
+      const missingNotesRes = await client.callTool({
+        name: 'get_release_notes',
+        arguments: { rootDir: dir, version: '9.9.9' },
+      });
+      const missingText = (missingNotesRes.content as Array<{ type: string; text: string }>)[0]!.text;
+      expect(missingText).not.toContain('\n');
+      expect((JSON.parse(missingText) as { found: boolean }).found).toBe(false);
+    } finally {
+      await Promise.all([client.close(), server.close()]);
+    }
   });
 });
