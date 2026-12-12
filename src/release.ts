@@ -506,6 +506,73 @@ function buildVersionPlan(
   };
 }
 
+function checkPackageLockDependencySyncFallback(rootDir: string): string | null {
+  try {
+    const pkg = JSON.parse(readFileSync(path.join(rootDir, 'package.json'), 'utf8')) as Record<
+      string,
+      unknown
+    >;
+    const lock = JSON.parse(readFileSync(path.join(rootDir, 'package-lock.json'), 'utf8')) as {
+      packages?: Record<string, Record<string, unknown>>;
+    };
+    const rootEntry = lock.packages?.[''];
+    if (!rootEntry || typeof rootEntry !== 'object') {
+      return null;
+    }
+    const sections = [
+      'dependencies',
+      'devDependencies',
+      'optionalDependencies',
+      'peerDependencies',
+    ] as const;
+    for (const section of sections) {
+      const pkgDeps = (pkg[section] as Record<string, string> | undefined) ?? {};
+      const lockDeps = (rootEntry[section] as Record<string, string> | undefined) ?? {};
+      const pkgKeys = Object.keys(pkgDeps).sort();
+      const lockKeys = Object.keys(lockDeps).sort();
+      if (pkgKeys.length !== lockKeys.length) {
+        return `package-lock.json is out of sync with package.json (${section} mismatch). Run "npm install" to update the lockfile.`;
+      }
+      for (let i = 0; i < pkgKeys.length; i += 1) {
+        const key = pkgKeys[i]!;
+        if (key !== lockKeys[i] || pkgDeps[key] !== lockDeps[key]) {
+          return `package-lock.json is out of sync with package.json (${section}.${key} mismatch). Run "npm install" to update the lockfile.`;
+        }
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function checkPackageLockSync(rootDir: string): string | null {
+  if (
+    !existsSync(path.join(rootDir, 'package.json')) ||
+    !existsSync(path.join(rootDir, 'package-lock.json'))
+  ) {
+    return null;
+  }
+
+  const res = spawnSync(IS_WIN ? 'npm.cmd' : 'npm', ['ci', '--dry-run', '--ignore-scripts'], {
+    cwd: rootDir,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+    shell: IS_WIN,
+    timeout: 30_000,
+  });
+
+  if (res.error) {
+    return checkPackageLockDependencySyncFallback(rootDir);
+  }
+
+  if (res.status !== 0) {
+    return 'package-lock.json is out of sync with package.json (npm ci --dry-run failed). Run "npm install" to update the lockfile.';
+  }
+
+  return null;
+}
+
 export async function checkRelease(options: CheckReleaseOptions): Promise<ReleaseCheckResult> {
   const rootDir = path.resolve(options.rootDir);
   const config = loadShipgateConfig(rootDir);
@@ -554,6 +621,11 @@ export async function checkRelease(options: CheckReleaseOptions): Promise<Releas
 
   for (const issue of drift) {
     warnings.push(`Drift (${issue.kind}): ${issue.message}`);
+  }
+
+  const lockSyncWarning = checkPackageLockSync(rootDir);
+  if (lockSyncWarning) {
+    warnings.push(lockSyncWarning);
   }
 
   const releaseWorkflowPath = path.join(rootDir, '.github', 'workflows', 'release.yml');
@@ -818,6 +890,105 @@ export async function prepareRelease(
   const warnings = [...check.warnings];
   const errors = [...check.errors];
   const noTag = Boolean(options.noTag || options.branch);
+
+  // Idempotency for PR-based release workflow (#6):
+  // If already on a `release/v*` branch matching package.json / app.json / CHANGELOG.md,
+  // avoid creating another `release/v*` branch and double-bumping the version.
+  const currentBranch = check.git.branch;
+  const releaseBranchMatch = currentBranch ? /^release\/v(.+)$/.exec(currentBranch) : null;
+  const requestedSameBranch =
+    options.branch === true ||
+    (typeof options.branch === 'string' &&
+      (options.branch.trim() === '' || options.branch.trim() === currentBranch));
+  if (releaseBranchMatch && requestedSameBranch && !options.bump) {
+    const branchVersion = releaseBranchMatch[1];
+    const pkgVer = check.targets.packageJson
+      ? normalizeVersion(check.targets.packageJson.version)
+      : null;
+    const appVer = check.targets.appJson ? normalizeVersion(check.targets.appJson.version) : null;
+    const changelogVer = check.targets.changelog.latestVersion;
+    const hasManifestMatch =
+      (pkgVer !== null || appVer !== null) &&
+      (!pkgVer || pkgVer === branchVersion) &&
+      (!appVer || appVer === branchVersion);
+    const hasChangelogMatch = !check.targets.changelog.exists || changelogVer === branchVersion;
+    const matchesExplicitVersion =
+      !options.version ||
+      normalizeVersion(options.version) === branchVersion ||
+      options.version === branchVersion;
+
+    if (hasManifestMatch && hasChangelogMatch && matchesExplicitVersion) {
+      if (check.git.isGitRepo && !check.git.clean && !options.allowDirty) {
+        errors.push('Working tree is not clean. Commit or stash changes, or pass --allow-dirty.');
+      }
+
+      const skipProof = Boolean(options.skipProof || config.skipProof);
+      const proof =
+        errors.length === 0 && !options.dryRun
+          ? await runProofGate(rootDir, skipProof)
+          : {
+              status: 'skipped' as const,
+              runner: null,
+              durationMs: 0,
+              summary:
+                errors.length > 0
+                  ? 'Skipped proof gate because pre-flight guardrails failed.'
+                  : 'Skipped proof gate in dry-run mode.',
+            };
+      if (proof.status === 'fail') {
+        errors.push(proof.summary);
+      }
+
+      const existingTag = formatTag(branchVersion, check.tagScheme);
+      const idempotentPlan: VersionPlan = {
+        ...check.plan,
+        currentVersion: branchVersion,
+        nextVersion: branchVersion,
+        nextTag: existingTag,
+        filesToUpdate: [],
+      };
+
+      if (errors.length > 0) {
+        return {
+          ok: false,
+          dryRun: Boolean(options.dryRun),
+          rootDir,
+          version: branchVersion,
+          tag: existingTag,
+          tagCreated: false,
+          branch: currentBranch,
+          commitSha: null,
+          updatedFiles: [],
+          plan: idempotentPlan,
+          proof,
+          warnings,
+          errors,
+        };
+      }
+
+      const headShaRes = runGit(rootDir, ['rev-parse', '--short', 'HEAD']);
+      const currentHeadSha = headShaRes.ok ? headShaRes.stdout.trim() || null : null;
+      return {
+        ok: true,
+        dryRun: Boolean(options.dryRun),
+        rootDir,
+        version: branchVersion,
+        tag: existingTag,
+        tagCreated: false,
+        branch: currentBranch,
+        commitSha: options.dryRun ? null : currentHeadSha,
+        updatedFiles: [],
+        plan: idempotentPlan,
+        proof,
+        warnings: [
+          ...warnings,
+          `Already on release branch "${currentBranch}" matching version ${branchVersion}; skipping duplicate bump.`,
+        ],
+        errors: [],
+      };
+    }
+  }
+
   const targetBranch =
     options.branch === true || (typeof options.branch === 'string' && options.branch.trim() === '')
       ? `release/v${check.plan.nextVersion}`

@@ -13,7 +13,8 @@
   "exports": {
     ".": {
       "types": "./dist/release.d.ts",
-      "import": "./dist/release.js"
+      "import": "./dist/release.js",
+      "default": "./dist/release.js"
     }
   },
   "bin": {
@@ -22,7 +23,8 @@
   "files": [
     "dist",
     "skills",
-    "README.md"
+    "README.md",
+    "LICENSE"
   ],
   "scripts": {
     "build": "tsc",

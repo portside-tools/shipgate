@@ -108,15 +108,22 @@ In `.github/workflows/release.yml`, extract the matching `CHANGELOG.md` section 
 
 ## Optional `.shipgate.json`
 
-Most repositories need zero config. To override tag scheme detection or proof gate defaults, add `.shipgate.json`:
+Most repositories need zero config. To override tag scheme detection, proof gate defaults, or nested monorepo app targets, add `.shipgate.json`:
 
 ```json
 {
   "tagPrefix": "NS.",
   "versionPadding": 2,
-  "skipProof": false
+  "skipProof": false,
+  "targets": {
+    "packageJson": "apps/mobile/package.json",
+    "appJson": "apps/mobile/app.json",
+    "changelog": "apps/mobile/CHANGELOG.md"
+  }
 }
 ```
+
+For monorepos with multiple independently released packages or apps, you can also pass `--dir <subpath>` (e.g. `shipgate check --dir apps/mobile`) to target a specific workspace directory directly.
 
 ---
 
