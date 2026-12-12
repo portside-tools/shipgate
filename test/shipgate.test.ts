@@ -1085,4 +1085,50 @@ describe('v0.4.x fixes, changelog extractor, and notes command', () => {
       await Promise.all([client.close(), server.close()]);
     }
   });
+
+  it('makes prepareRelease with branch idempotent when already on a matching release/v* branch', async () => {
+    const dir = makeTempRepo();
+    writeFileSync(
+      path.join(dir, 'package.json'),
+      JSON.stringify({ name: 'idempotent-branch', version: '0.4.0' }, null, 2) + '\n',
+    );
+    writeFileSync(
+      path.join(dir, 'CHANGELOG.md'),
+      '# Changelog\n\n## [0.4.0] - 2026-12-01\n\n- Initial release.\n',
+    );
+    commitAll(dir, 'chore: init');
+    execFileSync('git', ['tag', '-a', 'v0.4.0', '-m', 'v0.4.0'], { cwd: dir });
+
+    writeFileSync(path.join(dir, 'index.js'), 'export const x = 1;\n');
+    commitAll(dir, 'fix: handle edge case');
+
+    const first = await prepareRelease({
+      rootDir: dir,
+      branch: true,
+      skipProof: true,
+    });
+    expect(first.ok).toBe(true);
+    expect(first.version).toBe('0.4.1');
+    expect(first.branch).toBe('release/v0.4.1');
+    expect(first.updatedFiles).toContain('package.json');
+
+    const second = await prepareRelease({
+      rootDir: dir,
+      branch: true,
+      skipProof: true,
+    });
+    expect(second.ok).toBe(true);
+    expect(second.version).toBe('0.4.1');
+    expect(second.branch).toBe('release/v0.4.1');
+    expect(second.updatedFiles).toEqual([]);
+    expect(second.warnings.some((w) => w.includes('skipping duplicate bump'))).toBe(true);
+
+    const pkg = JSON.parse(readFileSync(path.join(dir, 'package.json'), 'utf8')) as { version: string };
+    expect(pkg.version).toBe('0.4.1');
+    const currentBranch = execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], {
+      cwd: dir,
+      encoding: 'utf8',
+    }).trim();
+    expect(currentBranch).toBe('release/v0.4.1');
+  });
 });

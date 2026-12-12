@@ -818,6 +818,105 @@ export async function prepareRelease(
   const warnings = [...check.warnings];
   const errors = [...check.errors];
   const noTag = Boolean(options.noTag || options.branch);
+
+  // Idempotency for PR-based release workflow (#6):
+  // If already on a `release/v*` branch matching package.json / app.json / CHANGELOG.md,
+  // avoid creating another `release/v*` branch and double-bumping the version.
+  const currentBranch = check.git.branch;
+  const releaseBranchMatch = currentBranch ? /^release\/v(.+)$/.exec(currentBranch) : null;
+  const requestedSameBranch =
+    options.branch === true ||
+    (typeof options.branch === 'string' &&
+      (options.branch.trim() === '' || options.branch.trim() === currentBranch));
+  if (releaseBranchMatch && requestedSameBranch && !options.bump) {
+    const branchVersion = releaseBranchMatch[1];
+    const pkgVer = check.targets.packageJson
+      ? normalizeVersion(check.targets.packageJson.version)
+      : null;
+    const appVer = check.targets.appJson ? normalizeVersion(check.targets.appJson.version) : null;
+    const changelogVer = check.targets.changelog.latestVersion;
+    const hasManifestMatch =
+      (pkgVer !== null || appVer !== null) &&
+      (!pkgVer || pkgVer === branchVersion) &&
+      (!appVer || appVer === branchVersion);
+    const hasChangelogMatch = !check.targets.changelog.exists || changelogVer === branchVersion;
+    const matchesExplicitVersion =
+      !options.version ||
+      normalizeVersion(options.version) === branchVersion ||
+      options.version === branchVersion;
+
+    if (hasManifestMatch && hasChangelogMatch && matchesExplicitVersion) {
+      if (check.git.isGitRepo && !check.git.clean && !options.allowDirty) {
+        errors.push('Working tree is not clean. Commit or stash changes, or pass --allow-dirty.');
+      }
+
+      const skipProof = Boolean(options.skipProof || config.skipProof);
+      const proof =
+        errors.length === 0 && !options.dryRun
+          ? await runProofGate(rootDir, skipProof)
+          : {
+              status: 'skipped' as const,
+              runner: null,
+              durationMs: 0,
+              summary:
+                errors.length > 0
+                  ? 'Skipped proof gate because pre-flight guardrails failed.'
+                  : 'Skipped proof gate in dry-run mode.',
+            };
+      if (proof.status === 'fail') {
+        errors.push(proof.summary);
+      }
+
+      const existingTag = formatTag(branchVersion, check.tagScheme);
+      const idempotentPlan: VersionPlan = {
+        ...check.plan,
+        currentVersion: branchVersion,
+        nextVersion: branchVersion,
+        nextTag: existingTag,
+        filesToUpdate: [],
+      };
+
+      if (errors.length > 0) {
+        return {
+          ok: false,
+          dryRun: Boolean(options.dryRun),
+          rootDir,
+          version: branchVersion,
+          tag: existingTag,
+          tagCreated: false,
+          branch: currentBranch,
+          commitSha: null,
+          updatedFiles: [],
+          plan: idempotentPlan,
+          proof,
+          warnings,
+          errors,
+        };
+      }
+
+      const headShaRes = runGit(rootDir, ['rev-parse', '--short', 'HEAD']);
+      const currentHeadSha = headShaRes.ok ? headShaRes.stdout.trim() || null : null;
+      return {
+        ok: true,
+        dryRun: Boolean(options.dryRun),
+        rootDir,
+        version: branchVersion,
+        tag: existingTag,
+        tagCreated: false,
+        branch: currentBranch,
+        commitSha: options.dryRun ? null : currentHeadSha,
+        updatedFiles: [],
+        plan: idempotentPlan,
+        proof,
+        warnings: [
+          ...warnings,
+          `Already on release branch "${currentBranch}" matching version ${branchVersion}; skipping duplicate bump.`,
+        ],
+        errors: [],
+      };
+    }
+  }
+
   const targetBranch =
     options.branch === true || (typeof options.branch === 'string' && options.branch.trim() === '')
       ? `release/v${check.plan.nextVersion}`
