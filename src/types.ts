@@ -160,3 +160,19 @@ export interface PrepareReleaseResult {
   warnings: string[];
   errors: string[];
 }
+
+export interface ReleaseNotesOptions {
+  rootDir: string;
+  version?: string;
+  tag?: string;
+}
+
+export interface ReleaseNotesResult {
+  ok: boolean;
+  found: boolean;
+  rootDir: string;
+  version: string | null;
+  tag: string | null;
+  notes: string | null;
+  changelogPath: string;
+}

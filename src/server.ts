@@ -7,6 +7,7 @@ import {
   checkRelease,
   formatCheckMarkdown,
   formatPrepareMarkdown,
+  getReleaseNotes,
   prepareRelease,
 } from './release.js';
 
@@ -154,9 +155,13 @@ export function createShipgateServer(defaultRoot = process.cwd()): McpServer {
           .boolean()
           .default(false)
           .describe('Allow preparing a release when the git working tree has uncommitted changes.'),
+        pruneRelay: z
+          .boolean()
+          .default(true)
+          .describe('Prune completed ("done") tasks from .relay/state.json before committing (default: true).'),
       },
     },
-    async ({ rootDir, bump, version, preid, notes, dryRun, skipProof, allowDirty }) => {
+    async ({ rootDir, bump, version, preid, notes, dryRun, skipProof, allowDirty, pruneRelay }) => {
       try {
         const root = rootDir ?? defaultRoot;
         assertRootExists(root);
@@ -169,6 +174,7 @@ export function createShipgateServer(defaultRoot = process.cwd()): McpServer {
           dryRun,
           skipProof,
           allowDirty,
+          pruneRelay,
         });
         const markdown = formatPrepareMarkdown(result);
         return {
@@ -176,6 +182,50 @@ export function createShipgateServer(defaultRoot = process.cwd()): McpServer {
             {
               type: 'text',
               text: JSON.stringify({ ...result, markdown }, null, 2),
+            },
+          ],
+        };
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'get_release_notes',
+    {
+      title: 'Extract Release Notes from CHANGELOG.md',
+      description:
+        'Extract the Markdown release notes body for a specific version or git tag from CHANGELOG.md (defaults to package.json version if neither version nor tag is provided).',
+      inputSchema: {
+        rootDir: z
+          .string()
+          .optional()
+          .describe('Repository root directory (defaults to current working directory).'),
+        version: z
+          .string()
+          .optional()
+          .describe('Target version (e.g. "0.4.0").'),
+        tag: z
+          .string()
+          .optional()
+          .describe('Target git tag (e.g. "v0.4.0" or "NS.00.04.00").'),
+      },
+    },
+    async ({ rootDir, version, tag }) => {
+      try {
+        const root = rootDir ?? defaultRoot;
+        assertRootExists(root);
+        const result = getReleaseNotes({
+          rootDir: root,
+          version,
+          tag,
+        });
+        return {
+          content: [
+            {
+              type: 'text',
+              text: JSON.stringify(result, null, 2),
             },
           ],
         };

@@ -21,6 +21,15 @@ export interface ParsedPrepareArgs {
   dryRun: boolean;
   skipProof: boolean;
   allowDirty: boolean;
+  pruneRelay?: boolean;
+  json: boolean;
+}
+
+export interface ParsedNotesArgs {
+  rootDir?: string;
+  version?: string;
+  tag?: string;
+  out?: string;
   json: boolean;
 }
 
@@ -119,10 +128,43 @@ export function parsePrepareArgs(args: string[]): ParsedPrepareArgs {
       parsed.skipProof = true;
     } else if (arg === '--allow-dirty') {
       parsed.allowDirty = true;
+    } else if (arg === '--prune-relay') {
+      parsed.pruneRelay = true;
+    } else if (arg === '--no-prune-relay') {
+      parsed.pruneRelay = false;
     } else if (arg === '--json') {
       parsed.json = true;
     } else {
       throw new Error(`Unknown flag for prepare: ${arg}`);
+    }
+  }
+
+  return parsed;
+}
+
+export function parseNotesArgs(args: string[]): ParsedNotesArgs {
+  const parsed: ParsedNotesArgs = {
+    json: false,
+  };
+
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === '--dir' || arg === '--root') {
+      parsed.rootDir = takeValue(args, i, arg);
+      i++;
+    } else if (arg === '--version') {
+      parsed.version = takeValue(args, i, arg);
+      i++;
+    } else if (arg === '--tag') {
+      parsed.tag = takeValue(args, i, arg);
+      i++;
+    } else if (arg === '--out') {
+      parsed.out = takeValue(args, i, arg);
+      i++;
+    } else if (arg === '--json') {
+      parsed.json = true;
+    } else {
+      throw new Error(`Unknown flag for notes: ${arg}`);
     }
   }
 

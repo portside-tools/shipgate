@@ -29,7 +29,14 @@ jobs:
           if [ -n "${NODE_AUTH_TOKEN:-}" ]; then
             npm publish --provenance --access public
           fi
+      - name: Extract Release Notes
+        run: node dist/index.js notes --tag "${GITHUB_REF_NAME}" --out .release-notes.md
       - name: Create GitHub Release
-        run: gh release create "${GITHUB_REF_NAME}" --generate-notes
+        run: |
+          if [ -s .release-notes.md ]; then
+            gh release create "${GITHUB_REF_NAME}" --notes-file .release-notes.md
+          else
+            gh release create "${GITHUB_REF_NAME}" --generate-notes
+          fi
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

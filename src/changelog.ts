@@ -47,6 +47,65 @@ export function hasChangelogSection(
   return false;
 }
 
+/**
+ * Extract the Markdown body under `## [<version>]` (or `## [<tag>]`) up to
+ * the next `## [` heading or footer reference link definitions.
+ * Returns `null` if no matching section is found or the body is empty.
+ */
+export function extractChangelogSection(
+  content: string,
+  version: string,
+  tag?: string,
+): string | null {
+  const normalized = content.replace(/\r\n/g, '\n');
+  const targetNorm = version.trim() ? (normalizeVersion(version) ?? version.trim()) : null;
+  const tagTrimmed = tag?.trim() || null;
+  const tagNorm = tagTrimmed ? (parseHeaderVersion(tagTrimmed) ?? tagTrimmed) : null;
+
+  const headingRegex = /^##\s+\[([^\]]+)\][^\n]*/gm;
+  let match: RegExpExecArray | null;
+  let bodyStart: number | null = null;
+
+  while ((match = headingRegex.exec(normalized)) !== null) {
+    const label = match[1].trim();
+    const parsed = parseHeaderVersion(label);
+
+    const matchesTag =
+      tagTrimmed !== null &&
+      (label === tagTrimmed || (parsed !== null && tagNorm !== null && parsed === tagNorm));
+    const matchesVersion =
+      targetNorm !== null &&
+      (label === targetNorm || (parsed !== null && parsed === targetNorm));
+
+    if (matchesTag || matchesVersion) {
+      bodyStart = match.index + match[0].length;
+      break;
+    }
+  }
+
+  if (bodyStart === null) {
+    return null;
+  }
+
+  const rest = normalized.slice(bodyStart);
+  const lines = rest.split('\n');
+  const bodyLines: string[] = [];
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (i === 0 && line.trim() === '') {
+      continue;
+    }
+    if (/^##\s+\[/.test(line) || /^\[[^\]]+\]:\s*\S+/.test(line)) {
+      break;
+    }
+    bodyLines.push(line);
+  }
+
+  const body = bodyLines.join('\n').trim();
+  return body.length > 0 ? body : null;
+}
+
 export function parseConventionalCommit(
   hash: string,
   subject: string,

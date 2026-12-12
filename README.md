@@ -42,7 +42,10 @@ Preparing releases across TypeScript packages and Expo apps breaks in predictabl
 - **Hard Pre-Release Gate & Local-Only Guardrails**:
   - Invokes `@saksia/proof` (`proof collect`) by default (checks `node_modules/.bin/proof`, sibling `../proof/dist/index.js`, or `PATH`; degrades gracefully to `skipped` if unavailable; `--skip-proof` / `skipProof: true` override).
   - Requires a clean working tree by default (`--allow-dirty` override), warns (never blocks) if not on `main`/`master`, commits bumped files + `CHANGELOG.md`, creates an annotated git tag, and **never pushes**.
-  - Best-effort `.relay/state.json` cleanup: after cutting a local release tag, `prepareRelease` automatically prunes completed (`done`) tasks from `.relay/state.json` while keeping `open`/`in_progress`/`blocked` tasks intact (opt out with `pruneRelay: false`).
+  - Best-effort `.relay/state.json` cleanup: before cutting a local release commit, `prepareRelease` automatically prunes completed (`done`) tasks from `.relay/state.json` (and stages it if tracked) while keeping `open`/`in_progress`/`blocked` tasks intact (opt out with `--no-prune-relay` / `pruneRelay: false`).
+- **Changelog Release Notes Extraction & Workflow Convention**:
+  - `shipgate notes` (and `get_release_notes` MCP tool) extracts the Markdown body for a version or tag from `CHANGELOG.md` so CI workflows can pass `--notes-file` to `gh release create` instead of relying solely on `--generate-notes`.
+  - `shipgate check` emits a non-blocking warning if `.github/workflows/release.yml` runs `gh release create ... --generate-notes` without `--notes-file`.
 
 ---
 
@@ -52,6 +55,7 @@ Preparing releases across TypeScript packages and Expo apps breaks in predictabl
 |---|---|---|
 | `check_release` | **Before bumping** (read-only; optional `withProof`) | Detected **Version Targets**, **Tag Scheme**, **Version Drift**, conventional commits, proposed **Release Plan**, and Markdown summary |
 | `prepare_release` | **To preview or cut a local release** (`dryRun: true` for preview) | **Pre-Release Gate** outcome, updated files, release commit SHA, annotated git tag, and Markdown summary (never pushes) |
+| `get_release_notes` | **When publishing or inspecting notes** | Extracted `CHANGELOG.md` body for a given `version` or `tag` (defaults to `package.json` version) |
 
 ---
 
@@ -59,16 +63,37 @@ Preparing releases across TypeScript packages and Expo apps breaks in predictabl
 
 ```bash
 # Audit version targets, tag scheme, drift, and proposed next version
-shipgate check [--dir <path>] [--with-proof] [--bump patch|minor|major] [--version <v>] [--preid <alpha|beta|rc>] [--json]
+shipgate check [--dir <path>] [--with-proof] [--bump patch|minor|major] [--version <v>] [--preid <alpha|beta|rc>] [--notes <md>] [--skip-proof] [--json]
 
 # Preview a release without mutating files or git
 shipgate prepare --dry-run [--dir <path>] [--bump patch|minor|major] [--version <v>] [--preid <alpha|beta|rc>] [--notes <md>] [--notes-file <path>]
 
 # Run proof gate, bump versions & changelog, commit, and create annotated tag locally
-shipgate prepare [--dir <path>] [--bump patch|minor|major] [--version <v>] [--preid <alpha|beta|rc>] [--notes <md>] [--notes-file <path>] [--skip-proof] [--allow-dirty] [--json]
+shipgate prepare [--dir <path>] [--bump patch|minor|major] [--version <v>] [--preid <alpha|beta|rc>] [--notes <md>] [--notes-file <path>] [--skip-proof] [--allow-dirty] [--prune-relay|--no-prune-relay] [--json]
+
+# Extract release notes for a version or tag from CHANGELOG.md
+shipgate notes [--dir <path>] [--version <v>] [--tag <tag>] [--out <file>] [--json]
 
 # Start the MCP server over stdio
 shipgate mcp
+```
+
+### GitHub Release Notes Convention
+
+In `.github/workflows/release.yml`, extract the matching `CHANGELOG.md` section into `.release-notes.md` and pass `--notes-file` to `gh release create` (with `--generate-notes` as a fallback if empty):
+
+```yaml
+- name: Extract Release Notes
+  run: node dist/index.js notes --tag "${GITHUB_REF_NAME}" --out .release-notes.md
+- name: Create GitHub Release
+  run: |
+    if [ -s .release-notes.md ]; then
+      gh release create "${GITHUB_REF_NAME}" --notes-file .release-notes.md
+    else
+      gh release create "${GITHUB_REF_NAME}" --generate-notes
+    fi
+  env:
+    GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 ```
 
 ---

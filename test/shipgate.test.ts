@@ -5,13 +5,19 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   buildChangelogSection,
+  extractChangelogSection,
   extractLatestChangelogVersion,
   inferBumpFromCommits,
   mergeChangelog,
   parseConventionalCommit,
 } from '../src/changelog.js';
-import { parseCheckArgs, parsePrepareArgs } from '../src/cli.js';
-import { checkRelease, formatPrepareMarkdown, prepareRelease } from '../src/release.js';
+import { parseCheckArgs, parseNotesArgs, parsePrepareArgs } from '../src/cli.js';
+import {
+  checkRelease,
+  formatPrepareMarkdown,
+  getReleaseNotes,
+  prepareRelease,
+} from '../src/release.js';
 import {
   bumpSemver,
   compareSemver,
@@ -20,6 +26,9 @@ import {
   loadShipgateConfig,
   parseSemver,
   parseTag,
+  writeAppJsonVersion,
+  writePackageJsonVersion,
+  writePackageLockVersion,
 } from '../src/versions.js';
 
 const tempDirs: string[] = [];
@@ -586,5 +595,198 @@ describe('v0.3 features: package-lock.json sync, prerelease SemVer, and --notes-
 
     const md = formatPrepareMarkdown(prepared);
     expect(md).toContain('Pruned 2 completed task(s)');
+  });
+});
+
+describe('v0.4.x fixes, changelog extractor, and notes command', () => {
+  it('extractChangelogSection extracts body up to next ## [ or footer reference links', () => {
+    const md = [
+      '# Changelog',
+      '',
+      '## [Unreleased]',
+      '',
+      '- WIP item',
+      '',
+      '## [0.4.0] - 2026-12-08',
+      '',
+      '### Features',
+      '',
+      '- prune completed .relay tasks',
+      '',
+      '## [0.3.0] - 2026-12-01',
+      '',
+      '- older release',
+      '',
+      '[0.4.0]: https://example.com/compare/v0.3.0...v0.4.0',
+      '[0.3.0]: https://example.com/releases/v0.3.0',
+      '',
+    ].join('\r\n');
+
+    expect(extractChangelogSection(md, '0.4.0')).toBe(
+      '### Features\n\n- prune completed .relay tasks',
+    );
+    expect(extractChangelogSection(md, '', 'v0.4.0')).toBe(
+      '### Features\n\n- prune completed .relay tasks',
+    );
+    expect(extractChangelogSection(md, '0.3.0')).toBe('- older release');
+    expect(extractChangelogSection(md, '9.9.9')).toBeNull();
+  });
+
+  it('getReleaseNotes defaults to package.json version when version and tag are omitted', () => {
+    const dir = makeTempRepo();
+    writeFileSync(
+      path.join(dir, 'package.json'),
+      JSON.stringify({ name: 'notes-app', version: '0.4.0' }, null, 2) + '\n',
+    );
+    writeFileSync(
+      path.join(dir, 'CHANGELOG.md'),
+      '# Changelog\n\n## [0.4.0] - 2026-12-08\n\n- Default version notes.\n',
+    );
+
+    const res = getReleaseNotes({ rootDir: dir });
+    expect(res.found).toBe(true);
+    expect(res.version).toBe('0.4.0');
+    expect(res.notes).toBe('- Default version notes.');
+  });
+
+  it('parses notes CLI args and --prune-relay / --no-prune-relay flags', () => {
+    const notesArgs = parseNotesArgs([
+      '--dir',
+      './repo',
+      '--tag',
+      'v0.4.0',
+      '--out',
+      '.release-notes.md',
+      '--json',
+    ]);
+    expect(notesArgs).toEqual({
+      rootDir: './repo',
+      tag: 'v0.4.0',
+      out: '.release-notes.md',
+      json: true,
+    });
+
+    expect(parsePrepareArgs(['--prune-relay']).pruneRelay).toBe(true);
+    expect(parsePrepareArgs(['--no-prune-relay']).pruneRelay).toBe(false);
+  });
+
+  it('warns in checkRelease when release.yml uses --generate-notes without --notes-file', async () => {
+    const dir = makeTempRepo();
+    writeFileSync(
+      path.join(dir, 'package.json'),
+      JSON.stringify({ name: 'wf-app', version: '0.1.0' }, null, 2) + '\n',
+    );
+    mkdirSync(path.join(dir, '.github', 'workflows'), { recursive: true });
+    writeFileSync(
+      path.join(dir, '.github', 'workflows', 'release.yml'),
+      'name: Release\njobs:\n  pub:\n    steps:\n      - run: gh release create "${GITHUB_REF_NAME}" --generate-notes\n',
+    );
+    commitAll(dir, 'chore: init');
+
+    const warned = await checkRelease({ rootDir: dir });
+    expect(warned.ok).toBe(true);
+    expect(warned.warnings.some((w) => w.includes('--notes-file'))).toBe(true);
+
+    writeFileSync(
+      path.join(dir, '.github', 'workflows', 'release.yml'),
+      'name: Release\njobs:\n  pub:\n    steps:\n      - run: gh release create "${GITHUB_REF_NAME}" --notes-file .release-notes.md\n',
+    );
+    const clean = await checkRelease({ rootDir: dir });
+    expect(clean.warnings.some((w) => w.includes('--notes-file'))).toBe(false);
+  });
+
+  it('does not infer zero-padding when all SemVer segments are >= 10', () => {
+    expect(parseTag('v10.12.14')).toMatchObject({
+      prefix: 'v',
+      padding: 0,
+      version: '10.12.14',
+    });
+    expect(parseTag('NS.00.12.14')).toMatchObject({
+      prefix: 'NS.',
+      padding: 2,
+      version: '0.12.14',
+    });
+  });
+
+  it('preserves CRLF line endings in package.json, package-lock.json, and app.json', () => {
+    const dir = makeTempRepo();
+    writeFileSync(
+      path.join(dir, 'package.json'),
+      '{\r\n  "name": "crlf-app",\r\n  "version": "0.1.0"\r\n}\r\n',
+    );
+    writeFileSync(
+      path.join(dir, 'package-lock.json'),
+      '{\r\n  "name": "crlf-app",\r\n  "version": "0.1.0",\r\n  "packages": {\r\n    "": {\r\n      "version": "0.1.0"\r\n    }\r\n  }\r\n}\r\n',
+    );
+    writeFileSync(
+      path.join(dir, 'app.json'),
+      '{\r\n  "expo": {\r\n    "name": "CRLF",\r\n    "version": "0.1.0"\r\n  }\r\n}\r\n',
+    );
+
+    expect(writePackageJsonVersion(dir, '0.2.0')).toBe(true);
+    expect(writePackageLockVersion(dir, '0.2.0')).toBe(true);
+    expect(writeAppJsonVersion(dir, '0.2.0').updated).toBe(true);
+
+    for (const file of ['package.json', 'package-lock.json', 'app.json']) {
+      const content = readFileSync(path.join(dir, file), 'utf8');
+      expect(content).toContain('\r\n');
+      expect(content.replace(/\r\n/g, '')).not.toContain('\n');
+    }
+  });
+
+  it('updates package-lock.json even when package.json is already at target version, and leaves git clean after relay pruning', async () => {
+    const dir = makeTempRepo();
+    writeFileSync(
+      path.join(dir, 'package.json'),
+      JSON.stringify({ name: 'lock-only', version: '0.2.0' }, null, 2) + '\n',
+    );
+    writeFileSync(
+      path.join(dir, 'package-lock.json'),
+      JSON.stringify(
+        {
+          name: 'lock-only',
+          version: '0.1.0',
+          packages: { '': { version: '0.1.0' } },
+        },
+        null,
+        2,
+      ) + '\n',
+    );
+    mkdirSync(path.join(dir, '.relay'), { recursive: true });
+    writeFileSync(
+      path.join(dir, '.relay', 'state.json'),
+      JSON.stringify(
+        {
+          version: 1,
+          tasks: [{ id: 'done-1', title: 'Done', status: 'done' }],
+        },
+        null,
+        2,
+      ) + '\n',
+    );
+    commitAll(dir, 'chore: init');
+
+    const dry = await prepareRelease({
+      rootDir: dir,
+      version: '0.2.0',
+      dryRun: true,
+      skipProof: true,
+    });
+    expect(dry.updatedFiles).toContain('package-lock.json');
+
+    const prepared = await prepareRelease({
+      rootDir: dir,
+      version: '0.2.0',
+      skipProof: true,
+    });
+    expect(prepared.ok).toBe(true);
+    expect(prepared.updatedFiles).toContain('package-lock.json');
+    expect(prepared.updatedFiles).toContain('.relay/state.json');
+
+    const status = execFileSync('git', ['status', '--porcelain'], {
+      cwd: dir,
+      encoding: 'utf8',
+    }).trim();
+    expect(status).toBe('');
   });
 });

@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   buildChangelogSection,
+  extractChangelogSection,
   hasChangelogSection,
   inferBumpFromCommits,
   mergeChangelog,
@@ -18,6 +19,8 @@ import type {
   PrepareReleaseResult,
   ProofGateResult,
   ReleaseCheckResult,
+  ReleaseNotesOptions,
+  ReleaseNotesResult,
   VersionPlan,
 } from './types.js';
 import {
@@ -30,6 +33,8 @@ import {
   getCanonicalTargetVersion,
   loadShipgateConfig,
   normalizeVersion,
+  packageLockNeedsUpdate,
+  parseTag,
   writeAppJsonVersion,
   writePackageJsonVersion,
   writePackageLockVersion,
@@ -187,7 +192,16 @@ function resolveProofRunner(rootDir: string): { command: string; argsPrefix: str
     stdio: 'pipe',
   });
   if (!probe.error && probe.status === 0) {
-    const pathCmd = process.platform === 'win32' ? 'proof.cmd' : 'proof';
+    const resolvedLines = (probe.stdout ?? '')
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    if (process.platform === 'win32') {
+      const winBin = resolvedLines.find((line) => /\.(cmd|bat|exe)$/i.test(line));
+      const pathCmd = winBin ?? resolvedLines[0] ?? 'proof.cmd';
+      return { command: pathCmd, argsPrefix: [], label: pathCmd };
+    }
+    const pathCmd = resolvedLines[0] ?? 'proof';
     return { command: pathCmd, argsPrefix: [], label: pathCmd };
   }
 
@@ -409,17 +423,18 @@ function buildVersionPlan(
     : buildChangelogSection(nextVersion, commits, { notes: options.notes });
 
   const filesToUpdate: FileUpdatePlan[] = [];
-  if (targets.packageJson) {
+  if (targets.packageJson && targets.packageJson.version !== nextVersion) {
     filesToUpdate.push({
       file: 'package.json',
       summary: `version: ${targets.packageJson.version} -> ${nextVersion}`,
     });
-    if (existsSync(path.join(rootDir, 'package-lock.json')) && targets.packageJson.version !== nextVersion) {
-      filesToUpdate.push({
-        file: 'package-lock.json',
-        summary: `version: ${targets.packageJson.version} -> ${nextVersion}`,
-      });
-    }
+  }
+  const lockCheck = packageLockNeedsUpdate(rootDir, nextVersion);
+  if (lockCheck.needed) {
+    filesToUpdate.push({
+      file: 'package-lock.json',
+      summary: `version: ${lockCheck.currentVersion ?? 'unknown'} -> ${nextVersion}`,
+    });
   }
   if (targets.appJson) {
     const parts = [`expo.version: ${targets.appJson.version} -> ${nextVersion}`];
@@ -509,6 +524,24 @@ export async function checkRelease(options: CheckReleaseOptions): Promise<Releas
 
   for (const issue of drift) {
     warnings.push(`Drift (${issue.kind}): ${issue.message}`);
+  }
+
+  const releaseWorkflowPath = path.join(rootDir, '.github', 'workflows', 'release.yml');
+  if (existsSync(releaseWorkflowPath)) {
+    try {
+      const workflowContent = readFileSync(releaseWorkflowPath, 'utf8');
+      if (
+        workflowContent.includes('gh release create') &&
+        workflowContent.includes('--generate-notes') &&
+        !workflowContent.includes('--notes-file')
+      ) {
+        warnings.push(
+          'Workflow .github/workflows/release.yml uses "gh release create ... --generate-notes" without "--notes-file"; consider extracting CHANGELOG.md notes with "shipgate notes" and passing "--notes-file".',
+        );
+      }
+    } catch {
+      // Ignore unreadable workflow file
+    }
   }
 
   let proof: ProofGateResult | undefined;
@@ -657,14 +690,29 @@ export async function prepareRelease(
     };
   }
 
-  const candidateFiles = ['package.json', 'package-lock.json', 'app.json', 'CHANGELOG.md'];
+  const candidateFiles = [
+    'package.json',
+    'package-lock.json',
+    'app.json',
+    'CHANGELOG.md',
+    '.relay/state.json',
+  ];
   const snapshots = new Map<string, string | null>();
   for (const rel of candidateFiles) {
     const abs = path.join(rootDir, rel);
     snapshots.set(rel, existsSync(abs) ? readFileSync(abs, 'utf8') : null);
   }
 
+  let commitCreated = false;
   const rollback = (): void => {
+    if (commitCreated) {
+      const hasParent = runGit(rootDir, ['rev-parse', '--verify', 'HEAD~1']).ok;
+      if (hasParent) {
+        runGit(rootDir, ['reset', '--soft', 'HEAD~1']);
+      } else {
+        runGit(rootDir, ['update-ref', '-d', 'HEAD']);
+      }
+    }
     for (const [rel, original] of snapshots.entries()) {
       const abs = path.join(rootDir, rel);
       try {
@@ -683,15 +731,18 @@ export async function prepareRelease(
   };
 
   const updatedFiles: string[] = [];
+  let commitSha: string | null = null;
+  let prunedRelayTasks = 0;
 
   try {
     if (check.targets.packageJson) {
       if (writePackageJsonVersion(rootDir, check.plan.nextVersion)) {
         updatedFiles.push('package.json');
-        if (writePackageLockVersion(rootDir, check.plan.nextVersion)) {
-          updatedFiles.push('package-lock.json');
-        }
       }
+    }
+
+    if (writePackageLockVersion(rootDir, check.plan.nextVersion)) {
+      updatedFiles.push('package-lock.json');
     }
 
     if (check.targets.appJson) {
@@ -717,6 +768,16 @@ export async function prepareRelease(
       updatedFiles.push('CHANGELOG.md');
     }
 
+    if (options.pruneRelay !== false) {
+      prunedRelayTasks = pruneRelayDoneTasks(rootDir);
+      if (prunedRelayTasks > 0) {
+        const isTracked = runGit(rootDir, ['ls-files', '--error-unmatch', '.relay/state.json']).ok;
+        if (isTracked) {
+          updatedFiles.push('.relay/state.json');
+        }
+      }
+    }
+
     if (updatedFiles.length > 0) {
       const addRes = runGit(rootDir, ['add', '--', ...updatedFiles]);
       if (!addRes.ok) {
@@ -733,27 +794,26 @@ export async function prepareRelease(
     if (!commitRes.ok) {
       throw new Error(`Failed to create release commit: ${commitRes.stderr || commitRes.stdout}`);
     }
+    commitCreated = true;
+
+    const shaRes = runGit(rootDir, ['rev-parse', '--short', 'HEAD']);
+    commitSha = shaRes.ok ? shaRes.stdout.trim() : null;
+
+    const tagRes = runGit(rootDir, [
+      'tag',
+      '-a',
+      '-m',
+      `Release ${check.plan.nextTag}`,
+      '--end-of-options',
+      check.plan.nextTag,
+    ]);
+    if (!tagRes.ok) {
+      throw new Error(`Failed to create annotated tag ${check.plan.nextTag}: ${tagRes.stderr}`);
+    }
   } catch (err) {
     rollback();
     throw err;
   }
-
-  const shaRes = runGit(rootDir, ['rev-parse', '--short', 'HEAD']);
-  const commitSha = shaRes.ok ? shaRes.stdout.trim() : null;
-
-  const tagRes = runGit(rootDir, [
-    'tag',
-    '-a',
-    '-m',
-    `Release ${check.plan.nextTag}`,
-    '--end-of-options',
-    check.plan.nextTag,
-  ]);
-  if (!tagRes.ok) {
-    throw new Error(`Failed to create annotated tag ${check.plan.nextTag}: ${tagRes.stderr}`);
-  }
-
-  const prunedRelayTasks = options.pruneRelay !== false ? pruneRelayDoneTasks(rootDir) : 0;
 
   return {
     ok: true,
@@ -768,6 +828,51 @@ export async function prepareRelease(
     prunedRelayTasks,
     warnings,
     errors: [],
+  };
+}
+
+export function getReleaseNotes(options: ReleaseNotesOptions): ReleaseNotesResult {
+  const rootDir = path.resolve(options.rootDir);
+  const changelogPath = path.join(rootDir, 'CHANGELOG.md');
+
+  let tag = options.tag?.trim() || null;
+  let version = options.version?.trim() ? (normalizeVersion(options.version) ?? options.version.trim()) : null;
+
+  if (!version && tag) {
+    const parsed = parseTag(tag);
+    version = parsed ? parsed.version : normalizeVersion(tag);
+  }
+
+  if (!version && !tag) {
+    const targets = detectTargets(rootDir);
+    if (targets.packageJson?.version) {
+      version = normalizeVersion(targets.packageJson.version) ?? targets.packageJson.version;
+    }
+  }
+
+  if (!existsSync(changelogPath) || (!version && !tag)) {
+    return {
+      ok: true,
+      found: false,
+      rootDir,
+      version,
+      tag,
+      notes: null,
+      changelogPath,
+    };
+  }
+
+  const content = readFileSync(changelogPath, 'utf8');
+  const notes = extractChangelogSection(content, version ?? '', tag ?? undefined);
+
+  return {
+    ok: true,
+    found: notes !== null,
+    rootDir,
+    version,
+    tag,
+    notes,
+    changelogPath,
   };
 }
 

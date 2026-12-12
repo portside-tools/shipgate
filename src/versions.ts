@@ -109,11 +109,7 @@ export function parseTag(tag: string): ParsedTag | null {
   const [, prefix, sMaj, sMin, sPat, preid, preNum] = match;
   const segments = [sMaj, sMin, sPat];
   const zeroPadded = segments.find((seg) => seg.length > 1 && seg.startsWith('0'));
-  const padding = zeroPadded
-    ? zeroPadded.length
-    : segments.every((seg) => seg.length >= 2)
-      ? Math.min(...segments.map((seg) => seg.length))
-      : 0;
+  const padding = zeroPadded ? zeroPadded.length : 0;
 
   const baseVersion = `${Number(sMaj)}.${Number(sMin)}.${Number(sPat)}`;
   return {
@@ -364,17 +360,55 @@ function detectIndent(raw: string): string {
   return match ? match[1] : '  ';
 }
 
+function formatJsonWithOriginalEol(data: unknown, raw: string): string {
+  const indent = detectIndent(raw);
+  const useCrlf = raw.includes('\r\n');
+  const serialized = `${JSON.stringify(data, null, indent)}\n`;
+  return useCrlf ? serialized.replace(/\n/g, '\r\n') : serialized;
+}
+
+export function packageLockNeedsUpdate(
+  rootDir: string,
+  nextVersion: string,
+): { needed: boolean; currentVersion: string | null } {
+  const lockPath = path.join(rootDir, 'package-lock.json');
+  const data = readJsonObject(lockPath);
+  if (!data) {
+    return { needed: false, currentVersion: null };
+  }
+
+  let currentVersion: string | null =
+    typeof data.version === 'string' && data.version.trim() ? data.version.trim() : null;
+  let needed = typeof data.version === 'string' && data.version !== nextVersion;
+
+  if (data.packages && typeof data.packages === 'object' && !Array.isArray(data.packages)) {
+    const rootEntry = (data.packages as Record<string, unknown>)[''];
+    if (rootEntry && typeof rootEntry === 'object' && !Array.isArray(rootEntry)) {
+      const rootPkg = rootEntry as Record<string, unknown>;
+      if (typeof rootPkg.version === 'string') {
+        if (!currentVersion && rootPkg.version.trim()) {
+          currentVersion = rootPkg.version.trim();
+        }
+        if (rootPkg.version !== nextVersion) {
+          needed = true;
+        }
+      }
+    }
+  }
+
+  return { needed, currentVersion };
+}
+
 export function writePackageJsonVersion(rootDir: string, nextVersion: string): boolean {
   const pkgPath = path.join(rootDir, 'package.json');
   if (!existsSync(pkgPath)) return false;
 
   const raw = readFileSync(pkgPath, 'utf8');
-  const indent = detectIndent(raw);
   const data = JSON.parse(raw) as Record<string, unknown>;
   if (typeof data.version !== 'string' || data.version === nextVersion) return false;
 
   data.version = nextVersion;
-  writeFileSync(pkgPath, `${JSON.stringify(data, null, indent)}\n`, 'utf8');
+  writeFileSync(pkgPath, formatJsonWithOriginalEol(data, raw), 'utf8');
   return true;
 }
 
@@ -383,7 +417,6 @@ export function writePackageLockVersion(rootDir: string, nextVersion: string): b
   if (!existsSync(lockPath)) return false;
 
   const raw = readFileSync(lockPath, 'utf8');
-  const indent = detectIndent(raw);
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
@@ -413,7 +446,7 @@ export function writePackageLockVersion(rootDir: string, nextVersion: string): b
   }
 
   if (!changed) return false;
-  writeFileSync(lockPath, `${JSON.stringify(data, null, indent)}\n`, 'utf8');
+  writeFileSync(lockPath, formatJsonWithOriginalEol(data, raw), 'utf8');
   return true;
 }
 
@@ -428,7 +461,6 @@ export function writeAppJsonVersion(rootDir: string, nextVersion: string): ExpoB
   if (!existsSync(appPath)) return { updated: false };
 
   const raw = readFileSync(appPath, 'utf8');
-  const indent = detectIndent(raw);
   const data = JSON.parse(raw) as Record<string, unknown>;
   if (!data.expo || typeof data.expo !== 'object') return { updated: false };
 
@@ -455,7 +487,7 @@ export function writeAppJsonVersion(rootDir: string, nextVersion: string): ExpoB
     }
   }
 
-  writeFileSync(appPath, `${JSON.stringify(data, null, indent)}\n`, 'utf8');
+  writeFileSync(appPath, formatJsonWithOriginalEol(data, raw), 'utf8');
   return {
     updated: true,
     androidVersionCode,
