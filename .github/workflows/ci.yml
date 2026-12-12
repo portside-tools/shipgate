@@ -11,9 +11,10 @@ permissions:
 
 jobs:
   verify:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
       matrix:
+        os: [ubuntu-latest, windows-latest]
         node-version: [20, 22]
     steps:
       - uses: actions/checkout@v4
@@ -21,6 +22,10 @@ jobs:
         with:
           node-version: ${{ matrix.node-version }}
       - run: npm ci
+        shell: bash
       - run: npm run typecheck
+        shell: bash
       - run: npm run build
+        shell: bash
       - run: npm test
+        shell: bash
