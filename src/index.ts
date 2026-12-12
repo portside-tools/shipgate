@@ -2,13 +2,15 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { parseCheckArgs, parseNotesArgs, parsePrepareArgs } from './cli.js';
+import { parseCheckArgs, parseNotesArgs, parsePrepareArgs, parseTagArgs } from './cli.js';
 import {
   checkRelease,
   formatCheckMarkdown,
   formatPrepareMarkdown,
+  formatTagMarkdown,
   getReleaseNotes,
   prepareRelease,
+  tagRelease,
 } from './release.js';
 import { createShipgateServer } from './server.js';
 
@@ -19,8 +21,10 @@ Usage:
   shipgate mcp            Start the MCP server over stdio
   shipgate check [--dir <path>] [--with-proof] [--bump patch|minor|major] [--version <v>] [--preid <alpha|beta|rc>] [--notes <md>] [--skip-proof] [--json]
                           Audit version targets, tag scheme, drift, and next-version plan
-  shipgate prepare [--dir <path>] [--bump patch|minor|major] [--version <v>] [--preid <alpha|beta|rc>] [--notes <md>] [--notes-file <path>] [--dry-run] [--skip-proof] [--allow-dirty] [--prune-relay|--no-prune-relay] [--json]
+  shipgate prepare [--dir <path>] [--bump patch|minor|major] [--version <v>] [--preid <alpha|beta|rc>] [--notes <md>] [--notes-file <path>] [--dry-run] [--skip-proof] [--allow-dirty] [--prune-relay|--no-prune-relay] [--branch [name]] [--no-tag] [--json]
                           Run pre-release proof gate, bump versions & changelog, commit, and tag locally (never pushes)
+  shipgate tag [--dir <path>] [--dry-run] [--allow-non-default-branch] [--json]
+                          Create an annotated git tag for the current synced version on main/master
   shipgate notes [--dir <path>] [--version <v>] [--tag <tag>] [--out <file>] [--json]
                           Extract release notes for a version or tag from CHANGELOG.md`;
 
@@ -80,8 +84,26 @@ async function main(): Promise<void> {
       skipProof: parsed.skipProof,
       allowDirty: parsed.allowDirty,
       pruneRelay: parsed.pruneRelay,
+      branch: parsed.branch,
+      noTag: parsed.noTag,
     });
     console.log(parsed.json ? JSON.stringify(result, null, 2) : formatPrepareMarkdown(result));
+    process.exitCode = result.ok ? 0 : 1;
+    return;
+  }
+
+  if (command === 'tag') {
+    if (args.includes('--help') || args.includes('-h')) {
+      console.log(USAGE);
+      return;
+    }
+    const parsed = parseTagArgs(args);
+    const result = await tagRelease({
+      rootDir: parsed.rootDir ?? defaultRoot,
+      dryRun: parsed.dryRun,
+      allowNonDefaultBranch: parsed.allowNonDefaultBranch,
+    });
+    console.log(parsed.json ? JSON.stringify(result, null, 2) : formatTagMarkdown(result));
     process.exitCode = result.ok ? 0 : 1;
     return;
   }

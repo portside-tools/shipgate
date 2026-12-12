@@ -8,6 +8,7 @@ import {
   hasChangelogSection,
   inferBumpFromCommits,
   mergeChangelog,
+  normalizeGitHubRepoUrl,
   parseConventionalCommit,
 } from './changelog.js';
 import type {
@@ -21,6 +22,8 @@ import type {
   ReleaseCheckResult,
   ReleaseNotesOptions,
   ReleaseNotesResult,
+  TagReleaseOptions,
+  TagReleaseResult,
   VersionPlan,
 } from './types.js';
 import {
@@ -134,6 +137,33 @@ export function getGitTags(rootDir: string): string[] {
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter(Boolean);
+}
+
+export function inferGitHubRepoUrl(rootDir: string): string | null {
+  const remoteRes = runGit(rootDir, ['remote', 'get-url', 'origin']);
+  if (remoteRes.ok && remoteRes.stdout.trim()) {
+    const normalized = normalizeGitHubRepoUrl(remoteRes.stdout.trim());
+    if (normalized) return normalized;
+  }
+
+  const pkgPath = path.join(rootDir, 'package.json');
+  if (existsSync(pkgPath)) {
+    try {
+      const pkg = JSON.parse(readFileSync(pkgPath, 'utf8')) as {
+        repository?: string | { url?: string };
+      };
+      const rawRepo =
+        typeof pkg.repository === 'string' ? pkg.repository : pkg.repository?.url;
+      if (rawRepo) {
+        const normalized = normalizeGitHubRepoUrl(rawRepo);
+        if (normalized) return normalized;
+      }
+    } catch {
+      // Ignore malformed package.json
+    }
+  }
+
+  return null;
 }
 
 export function getCommitsSinceTag(
@@ -638,6 +668,30 @@ export async function prepareRelease(
 
   const warnings = [...check.warnings];
   const errors = [...check.errors];
+  const noTag = Boolean(options.noTag || options.branch);
+  const targetBranch =
+    options.branch === true || (typeof options.branch === 'string' && options.branch.trim() === '')
+      ? `release/v${check.plan.nextVersion}`
+      : typeof options.branch === 'string'
+        ? options.branch.trim()
+        : null;
+
+  if (targetBranch && check.git.isGitRepo) {
+    const refCheck = runGit(rootDir, ['check-ref-format', `refs/heads/${targetBranch}`]);
+    if (!refCheck.ok) {
+      errors.push(`Invalid release branch name "${targetBranch}".`);
+    } else {
+      const existsRes = runGit(rootDir, [
+        'show-ref',
+        '--verify',
+        '--quiet',
+        `refs/heads/${targetBranch}`,
+      ]);
+      if (existsRes.ok) {
+        errors.push(`Release branch "${targetBranch}" already exists.`);
+      }
+    }
+  }
 
   if (check.git.isGitRepo && !check.git.clean && !options.allowDirty) {
     errors.push('Working tree is not clean. Commit or stash changes, or pass --allow-dirty.');
@@ -665,6 +719,8 @@ export async function prepareRelease(
       rootDir,
       version: check.plan.nextVersion,
       tag: check.plan.nextTag,
+      tagCreated: false,
+      branch: targetBranch,
       commitSha: null,
       updatedFiles: [],
       plan: check.plan,
@@ -681,6 +737,8 @@ export async function prepareRelease(
       rootDir,
       version: check.plan.nextVersion,
       tag: check.plan.nextTag,
+      tagCreated: false,
+      branch: targetBranch,
       commitSha: null,
       updatedFiles: check.plan.filesToUpdate.map((f) => f.file),
       plan: check.plan,
@@ -703,6 +761,11 @@ export async function prepareRelease(
     snapshots.set(rel, existsSync(abs) ? readFileSync(abs, 'utf8') : null);
   }
 
+  const previousBranch = check.git.branch;
+  const previousHeadSha = check.git.isGitRepo
+    ? runGit(rootDir, ['rev-parse', 'HEAD']).stdout.trim() || null
+    : null;
+  let branchCreated = false;
   let commitCreated = false;
   const rollback = (): void => {
     if (commitCreated) {
@@ -728,13 +791,32 @@ export async function prepareRelease(
       }
     }
     runGit(rootDir, ['reset', 'HEAD', '--', ...candidateFiles]);
+    if (branchCreated && targetBranch) {
+      if (previousBranch) {
+        runGit(rootDir, ['checkout', previousBranch]);
+      } else if (previousHeadSha) {
+        runGit(rootDir, ['checkout', '--detach', previousHeadSha]);
+      }
+      runGit(rootDir, ['branch', '-D', targetBranch]);
+    }
   };
 
   const updatedFiles: string[] = [];
   let commitSha: string | null = null;
   let prunedRelayTasks = 0;
+  let tagCreated = false;
 
   try {
+    if (targetBranch) {
+      const branchRes = runGit(rootDir, ['checkout', '-b', targetBranch]);
+      if (!branchRes.ok) {
+        throw new Error(
+          `Failed to create release branch ${targetBranch}: ${branchRes.stderr || branchRes.stdout}`,
+        );
+      }
+      branchCreated = true;
+    }
+
     if (check.targets.packageJson) {
       if (writePackageJsonVersion(rootDir, check.plan.nextVersion)) {
         updatedFiles.push('package.json');
@@ -756,11 +838,22 @@ export async function prepareRelease(
     const existingChangelog = existsSync(changelogPath)
       ? readFileSync(changelogPath, 'utf8')
       : null;
+    const repoUrl = inferGitHubRepoUrl(rootDir);
+    const prevTag =
+      check.tagScheme.latestTag ??
+      (check.targets.changelog.latestVersion
+        ? formatTag(check.targets.changelog.latestVersion, check.tagScheme)
+        : null);
     const merged = mergeChangelog(
       existingChangelog,
       check.plan.nextVersion,
       check.plan.changelogSectionPreview,
       check.plan.nextTag,
+      {
+        repoUrl,
+        prevTag,
+        newTag: check.plan.nextTag,
+      },
     );
 
     if (!merged.preserved) {
@@ -799,16 +892,19 @@ export async function prepareRelease(
     const shaRes = runGit(rootDir, ['rev-parse', '--short', 'HEAD']);
     commitSha = shaRes.ok ? shaRes.stdout.trim() : null;
 
-    const tagRes = runGit(rootDir, [
-      'tag',
-      '-a',
-      '-m',
-      `Release ${check.plan.nextTag}`,
-      '--end-of-options',
-      check.plan.nextTag,
-    ]);
-    if (!tagRes.ok) {
-      throw new Error(`Failed to create annotated tag ${check.plan.nextTag}: ${tagRes.stderr}`);
+    if (!noTag) {
+      const tagRes = runGit(rootDir, [
+        'tag',
+        '-a',
+        '-m',
+        `Release ${check.plan.nextTag}`,
+        '--end-of-options',
+        check.plan.nextTag,
+      ]);
+      if (!tagRes.ok) {
+        throw new Error(`Failed to create annotated tag ${check.plan.nextTag}: ${tagRes.stderr}`);
+      }
+      tagCreated = true;
     }
   } catch (err) {
     rollback();
@@ -821,11 +917,162 @@ export async function prepareRelease(
     rootDir,
     version: check.plan.nextVersion,
     tag: check.plan.nextTag,
+    tagCreated,
+    branch: targetBranch,
     commitSha,
     updatedFiles,
     plan: check.plan,
     proof,
     prunedRelayTasks,
+    warnings,
+    errors: [],
+  };
+}
+
+export async function tagRelease(options: TagReleaseOptions): Promise<TagReleaseResult> {
+  const rootDir = path.resolve(options.rootDir);
+  const git = getGitStatus(rootDir);
+  const warnings: string[] = [];
+  const errors: string[] = [];
+
+  if (!git.isGitRepo) {
+    errors.push(`Not a git repository: ${rootDir}`);
+    return {
+      ok: false,
+      dryRun: Boolean(options.dryRun),
+      rootDir,
+      version: null,
+      tag: null,
+      tagCreated: false,
+      branch: null,
+      commitSha: null,
+      warnings,
+      errors,
+    };
+  }
+
+  if (!git.clean) {
+    errors.push(
+      `Working tree is not clean (${git.dirtyFiles.length} uncommitted file(s)). Commit or stash changes before tagging.`,
+    );
+  }
+
+  if (!git.isDefaultBranch && !options.allowNonDefaultBranch) {
+    errors.push(
+      `Current branch "${git.branch ?? 'detached'}" is not main or master. Switch to main/master or pass allowNonDefaultBranch.`,
+    );
+  }
+
+  const config = loadShipgateConfig(rootDir);
+  const tags = getGitTags(rootDir);
+  const tagScheme = detectTagScheme(tags, config);
+  const targets = detectTargets(rootDir);
+
+  const pkgVersion = targets.packageJson
+    ? (normalizeVersion(targets.packageJson.version) ?? targets.packageJson.version)
+    : null;
+  const appVersion = targets.appJson
+    ? (normalizeVersion(targets.appJson.version) ?? targets.appJson.version)
+    : null;
+
+  if (!pkgVersion && !appVersion) {
+    errors.push('No package.json or Expo app.json version target detected.');
+  } else if (pkgVersion && appVersion && pkgVersion !== appVersion) {
+    errors.push(
+      `Version drift: package.json is ${pkgVersion} but app.json is ${appVersion}.`,
+    );
+  }
+
+  const version = pkgVersion ?? appVersion;
+
+  if (version) {
+    if (!targets.changelog.exists || !targets.changelog.latestVersion) {
+      errors.push(
+        `CHANGELOG.md is missing or has no version header matching ${version}.`,
+      );
+    } else if (targets.changelog.latestVersion !== version) {
+      errors.push(
+        `Version drift: manifest is ${version} but CHANGELOG.md latest is ${targets.changelog.latestVersion}.`,
+      );
+    }
+  }
+
+  const tag = version ? formatTag(version, tagScheme) : null;
+  if (tag) {
+    const tagErr = validateTagFormat(rootDir, tag, git.isGitRepo);
+    if (tagErr) {
+      errors.push(tagErr);
+    } else if (tags.includes(tag)) {
+      errors.push(`Git tag "${tag}" already exists.`);
+    }
+  }
+
+  const shaRes = runGit(rootDir, ['rev-parse', '--short', 'HEAD']);
+  const commitSha = shaRes.ok ? shaRes.stdout.trim() : null;
+
+  if (errors.length > 0) {
+    return {
+      ok: false,
+      dryRun: Boolean(options.dryRun),
+      rootDir,
+      version,
+      tag,
+      tagCreated: false,
+      branch: git.branch,
+      commitSha,
+      warnings,
+      errors,
+    };
+  }
+
+  if (options.dryRun || !tag) {
+    return {
+      ok: true,
+      dryRun: Boolean(options.dryRun),
+      rootDir,
+      version,
+      tag,
+      tagCreated: false,
+      branch: git.branch,
+      commitSha,
+      warnings,
+      errors: [],
+    };
+  }
+
+  const tagRes = runGit(rootDir, [
+    'tag',
+    '-a',
+    '-m',
+    `Release ${tag}`,
+    '--end-of-options',
+    tag,
+  ]);
+  if (!tagRes.ok) {
+    errors.push(`Failed to create annotated tag ${tag}: ${tagRes.stderr || tagRes.stdout}`);
+    return {
+      ok: false,
+      dryRun: false,
+      rootDir,
+      version,
+      tag,
+      tagCreated: false,
+      branch: git.branch,
+      commitSha,
+      warnings,
+      errors,
+    };
+  }
+
+  return {
+    ok: true,
+    dryRun: false,
+    rootDir,
+    version,
+    tag,
+    tagCreated: true,
+    branch: git.branch,
+    commitSha,
     warnings,
     errors: [],
   };
@@ -956,7 +1203,10 @@ export function formatPrepareMarkdown(result: PrepareReleaseResult): string {
   lines.push(`## Shipgate Prepare [${label}]`);
   lines.push('');
   lines.push(`- **Version:** \`${result.version}\``);
-  lines.push(`- **Tag:** \`${result.tag}\``);
+  lines.push(`- **Tag:** \`${result.tag}\`${result.tagCreated ? '' : ' (not created)'}`);
+  if (result.branch) {
+    lines.push(`- **Branch:** \`${result.branch}\``);
+  }
   if (result.commitSha) {
     lines.push(`- **Commit:** \`${result.commitSha}\``);
   }
@@ -993,7 +1243,61 @@ export function formatPrepareMarkdown(result: PrepareReleaseResult): string {
 
   if (result.ok && !result.dryRun) {
     lines.push('');
-    lines.push('> Local release commit and annotated tag created. Remote was not modified; publish manually when ready.');
+    if (result.branch) {
+      lines.push(
+        `> Release branch \`${result.branch}\` created and committed. Push the branch, open a PR, and run \`shipgate tag\` after merge.`,
+      );
+    } else if (!result.tagCreated) {
+      lines.push(
+        '> Local release commit created (tag skipped). Remote was not modified; run `shipgate tag` when ready to tag.',
+      );
+    } else {
+      lines.push(
+        '> Local release commit and annotated tag created. Remote was not modified; publish manually when ready.',
+      );
+    }
+  }
+
+  return lines.join('\n');
+}
+
+export function formatTagMarkdown(result: TagReleaseResult): string {
+  const lines: string[] = [];
+  const label = result.dryRun ? (result.ok ? 'DRY RUN' : 'BLOCKED') : result.ok ? 'TAGGED' : 'FAILED';
+  lines.push(`## Shipgate Tag [${label}]`);
+  lines.push('');
+  if (result.version) {
+    lines.push(`- **Version:** \`${result.version}\``);
+  }
+  if (result.tag) {
+    lines.push(`- **Tag:** \`${result.tag}\``);
+  }
+  if (result.branch) {
+    lines.push(`- **Branch:** \`${result.branch}\``);
+  }
+  if (result.commitSha) {
+    lines.push(`- **Commit:** \`${result.commitSha}\``);
+  }
+
+  if (result.warnings.length > 0) {
+    lines.push('');
+    lines.push('### Warnings');
+    for (const w of result.warnings) {
+      lines.push(`- ${w}`);
+    }
+  }
+
+  if (result.errors.length > 0) {
+    lines.push('');
+    lines.push('### Errors');
+    for (const e of result.errors) {
+      lines.push(`- ${e}`);
+    }
+  }
+
+  if (result.ok && !result.dryRun && result.tagCreated) {
+    lines.push('');
+    lines.push(`> Annotated git tag \`${result.tag}\` created locally. Remote was not modified; push manually when ready.`);
   }
 
   return lines.join('\n');
